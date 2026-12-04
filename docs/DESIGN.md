@@ -78,7 +78,9 @@ Before scoring, `_apply_hard_constraints` drops results that are **more than
 25% over budget** or **more than 0.5★ below the minimum rating**. A result
 with no data for an axis passes through. If the filter would remove
 everything, nothing is removed, because showing something beats showing
-nothing.
+nothing. The response then sets `limits_unmet`, the NLIP text reply opens with
+"Nothing met your limits (…); these are the closest results.", and the UI
+shows the same notice, so the closest results are never presented as matches.
 
 The P3 scale is anchored to the same 0.5★ cutoff: a result sitting exactly on
 the filter boundary scores 0.0. The two thresholds agree by construction.

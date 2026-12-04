@@ -126,6 +126,9 @@
      because it is informational rather than a warning. */
   .refine-banner { background: #16233a; border: 1px solid #2a4a7a; border-radius: 10px; padding: 10px 16px; margin-bottom: 14px; font-size: 13px; color: var(--accent); display: flex; align-items: center; gap: 8px; }
   .refine-banner-icon { font-size: 15px; flex-shrink: 0; }
+  /* Nothing met the hard limits: same shape again, in the penalty banner's
+     warning colours. */
+  .limits-banner { background: #3a2a1a; border: 1px solid #b45708; border-radius: 10px; padding: 10px 16px; margin-bottom: 14px; font-size: 13px; color: var(--warn); display: flex; align-items: center; gap: 8px; }
 
   /* Demo location picker */
   .loc-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 10px; font-size: 12px; }
@@ -694,19 +697,20 @@ function render(data) {
       <div class="empty-icon">${allFailed ? "🔌" : "🔍"}</div>
       <div class="empty-title">${allFailed
         ? "No providers responded"
-        : "No results matched those constraints"}</div>
+        : "No results for this search"}</div>
       <div class="empty-body">${allFailed
         ? `Every provider failed: <code>${esc((data.providers_failed || []).join(", "))}</code>.
            This is usually a network drop or an expired API key — try again, and
            check <code>/health</code> if it persists.`
-        : `The providers answered but nothing survived filtering. Constraints that
-           are too tight will do this — a result more than 25% over budget, or
-           more than 0.5★ under the minimum, is dropped before scoring.
-           Try relaxing the budget or rating.`}</div>
+        : `The providers answered but returned nothing. Tight limits never cause
+           this — when nothing meets them, the closest results are shown instead —
+           so try rephrasing or broadening the search.`}</div>
     </div>`;
     out.innerHTML = html;
     return;
   }
+
+  html += limitsUnmetBanner(data);
 
   // Sponsored demotion. Replaces a generic "N sponsored results were penalised"
   // line with what the penalty actually did to the ranking — the difference
@@ -856,6 +860,22 @@ function scoreBreakdown(r) {
   }
   html += row("score", "", Number(r.score).toFixed(3), "breakdown-total");
   return html + `</div>`;
+}
+
+// When every result broke a hard limit, the server shows the closest ones
+// rather than nothing. Say so, or they read as if they qualified. Budget and
+// minimum rating are the only hard limits, so they are the ones named.
+function limitsUnmetBanner(data) {
+  if (!data.limits_unmet) return "";
+  const c = data.constraints || {};
+  const limits = [];
+  if (c.budget != null) limits.push(`budget $${Number(c.budget).toFixed(2)}`);
+  if (c.min_rating != null) limits.push(`minimum rating ${Number(c.min_rating).toFixed(1)}★`);
+  const named = limits.length ? ` (${limits.join(", ")})` : "";
+  return `<div class="limits-banner">
+    <span class="refine-banner-icon">⚠</span>
+    <span>Nothing met your limits${esc(named)}. These are the closest results.</span>
+  </div>`;
 }
 
 // The sponsored penalty, shown as what it did rather than as a label. Without

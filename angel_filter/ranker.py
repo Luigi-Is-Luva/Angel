@@ -446,33 +446,51 @@ def _assemble_score(
 
 # --- Hard constraint filtering ------------------------------------------------
 
+def _hard_limit_violation(r: ProviderResult, c: QueryConstraints) -> str | None:
+    """Why `r` clearly breaks a hard limit, or None if it doesn't.
+
+    Only a result with data for that axis can break it, and only by a
+    significant margin (>25% over budget, >0.5★ below the minimum rating).
+    Results with no data for an axis pass — we don't penalize missing data.
+    """
+    # Budget: reject if price is more than 25% over budget
+    if c.budget is not None and r.price is not None:
+        if r.price > c.budget * 1.25:
+            return f"${r.price:.2f} exceeds budget ${c.budget:.2f}"
+    # Rating: reject if rating is more than 0.5 stars below minimum
+    if c.min_rating is not None and r.rating is not None:
+        if r.rating < c.min_rating - 0.5:
+            return f"{r.rating:.1f}★ below min rating {c.min_rating:.1f}★"
+    return None
+
+
 def _apply_hard_constraints(
     results: list[ProviderResult],
     c: QueryConstraints,
 ) -> list[ProviderResult]:
-    """Remove results that clearly violate hard constraints.
-
-    Only filters when the result has data for that axis AND the violation
-    is significant (>25% over budget, below min rating). Results with no
-    data for an axis pass through — we don't penalize missing data.
-    """
+    """Remove results that clearly violate hard constraints."""
     filtered = []
     for r in results:
-        # Budget: reject if price is more than 25% over budget
-        if c.budget is not None and r.price is not None:
-            if r.price > c.budget * 1.25:
-                logger.debug("Hard filter: %s ($%.2f) exceeds budget $%.2f", r.title, r.price, c.budget)
-                continue
-        # Rating: reject if rating is more than 0.5 stars below minimum
-        if c.min_rating is not None and r.rating is not None:
-            if r.rating < c.min_rating - 0.5:
-                logger.debug("Hard filter: %s (%.1f★) below min rating %.1f★", r.title, r.rating, c.min_rating)
-                continue
+        violation = _hard_limit_violation(r, c)
+        if violation:
+            logger.debug("Hard filter: %s (%s)", r.title, violation)
+            continue
         filtered.append(r)
 
     # Never return empty — if everything got filtered, return all results
-    # (better to show something than nothing)
+    # (better to show something than nothing). limits_unmet() reports this
+    # case so the reply can say the results are the closest, not qualifiers.
     return filtered if filtered else results
+
+
+def limits_unmet(results: list[ProviderResult], c: QueryConstraints) -> bool:
+    """True when every result breaks a hard limit.
+
+    _apply_hard_constraints then keeps them all rather than show nothing, so
+    the ranking is of the closest results, not ones that qualified. Without
+    this flag the reply presented them as if they had.
+    """
+    return bool(results) and all(_hard_limit_violation(r, c) for r in results)
 
 
 # --- Real-gap axis scoring ----------------------------------------------------

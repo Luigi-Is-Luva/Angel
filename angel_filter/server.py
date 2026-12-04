@@ -18,6 +18,7 @@ still run the proxy for local testing — see docs/DEV_FALLBACK.md.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 
@@ -202,9 +203,10 @@ async def _rest_search(body) -> dict:
     fallback one used the cache, so in NLIP mode every REST call paid for a
     fresh fan-out. `body` is the mode's QueryIn model.
     """
+    lat, lng = _valid_location(body.lat, body.lng)
     # Fold location into the cache's preference component so two users at
     # different coordinates don't get served each other's distance results.
-    cache_pref = _cache_pref(body.preference, body.lat, body.lng, body.priority)
+    cache_pref = _cache_pref(body.preference, lat, lng, body.priority)
     cached = await CACHE.get(body.query, cache_pref)
     if cached:
         logger.info("Cache hit for query: %r", body.query)
@@ -214,8 +216,8 @@ async def _rest_search(body) -> dict:
         response = await _run_search(
             user_query=body.query,
             user_preference=body.preference,
-            user_lat=body.lat,
-            user_lng=body.lng,
+            user_lat=lat,
+            user_lng=lng,
             intent=_parse_priority(body.priority),
         )
     except Exception as exc:
@@ -431,8 +433,10 @@ if _NLIP_AVAILABLE:
     class QueryIn(BaseModel):
         query: str
         preference: str | None = None
-        lat: float | None = None   # user origin latitude (for distance-aware providers)
-        lng: float | None = None   # user origin longitude
+        # `bool` is listed so a JSON `true` stays a bool for _valid_location to
+        # reject; typed as a plain float, pydantic would read it as 1.0.
+        lat: float | bool | None = None   # user origin latitude (for distance-aware providers)
+        lng: float | bool | None = None   # user origin longitude
         priority: str | None = None  # "price"|"distance"|"rating"; None = auto-detect
 
     @app.get("/")
@@ -505,8 +509,10 @@ else:
     class QueryIn(BaseModel):
         query: str
         preference: str | None = None
-        lat: float | None = None   # user origin latitude (for distance-aware providers)
-        lng: float | None = None   # user origin longitude
+        # `bool` is listed so a JSON `true` stays a bool for _valid_location to
+        # reject; typed as a plain float, pydantic would read it as 1.0.
+        lat: float | bool | None = None   # user origin latitude (for distance-aware providers)
+        lng: float | bool | None = None   # user origin longitude
         priority: str | None = None  # "price"|"distance"|"rating"; None = auto-detect
 
     @app.get("/")
@@ -622,9 +628,10 @@ def _extract_priority(msg) -> QueryIntent | None:
 def _extract_location(msg) -> tuple[float | None, float | None]:
     """A GPS submessage labeled 'user_location' -> (lat, lng), or (None, None).
 
-    The content is a JSON string like {"lat": .., "lng": ..}. Malformed or
-    partial payloads degrade to (None, None) rather than raising — location is
-    an optional signal, and a bad one must not fail the whole query.
+    The content is a JSON string like {"lat": .., "lng": ..}. Malformed,
+    partial or impossible payloads degrade to (None, None) rather than raising
+    — location is an optional signal, and a bad one must not fail the whole
+    query. See _valid_location for what counts as impossible.
     """
     sub = _labeled(msg, _LOCATION_LABEL)
     if sub is None or not isinstance(sub.content, str):
@@ -632,9 +639,7 @@ def _extract_location(msg) -> tuple[float | None, float | None]:
     try:
         import json
         data = json.loads(sub.content)
-        lat, lng = data.get("lat"), data.get("lng")
-        if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
-            return float(lat), float(lng)
+        return _valid_location(data.get("lat"), data.get("lng"))
     except (ValueError, TypeError, AttributeError):
         logger.info("Ignoring malformed NLIP location payload: %r", sub.content)
     return None, None
@@ -661,6 +666,9 @@ def _serialize_response(response) -> dict:
             "max_distance": response.constraints.max_distance,
             "min_rating": response.constraints.min_rating,
         },
+        # True when no result met the hard limits, so "results" holds the
+        # closest ones instead. A consumer must not present them as matches.
+        "limits_unmet": response.limits_unmet,
         "results": [
             {
                 "title": r.result.title,
@@ -688,6 +696,29 @@ def _serialize_response(response) -> dict:
             for r in response.ranked
         ],
     }
+
+
+def _valid_location(lat, lng) -> tuple[float | None, float | None]:
+    """(lat, lng) as floats if both are real coordinates, else (None, None).
+
+    Shared by both transports so they judge a location the same way. NaN,
+    infinity and out-of-range values used to get through: Google Places then
+    rejected them, failing that provider, and the distance maths ran on
+    nonsense. `True` is rejected explicitly because Python counts a bool as an
+    int, so it would otherwise pass as 1.0. One bad coordinate drops both:
+    half a location is no location.
+    """
+    for value, limit in ((lat, 90.0), (lng, 180.0)):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or abs(value) > limit
+        ):
+            if lat is not None or lng is not None:
+                logger.info("Ignoring invalid location (%r, %r)", lat, lng)
+            return None, None
+    return float(lat), float(lng)
 
 
 def _parse_priority(value: str | None) -> QueryIntent | None:
@@ -746,7 +777,10 @@ def _format_reply_from_payload(payload: dict) -> str:
     results = payload.get("results", [])
     if not results:
         return "No results from any provider. Providers tried: " + ", ".join(used + failed)
-    lines = [f"Ranked {len(results)} results (providers used: {', '.join(used)}):"]
+    lines = []
+    if payload.get("limits_unmet"):
+        lines.append(_limits_unmet_note(payload.get("constraints") or {}))
+    lines.append(f"Ranked {len(results)} results (providers used: {', '.join(used)}):")
     for i, r in enumerate(results, start=1):
         tag = ""
         if r.get("sponsored"):
@@ -758,6 +792,21 @@ def _format_reply_from_payload(payload: dict) -> str:
     if failed:
         lines.append("(failed: " + ", ".join(failed) + ")")
     return "\n".join(lines)
+
+
+def _limits_unmet_note(constraints: dict) -> str:
+    """The reply's warning that nothing qualified, naming the hard limits.
+
+    Budget and minimum rating are the only hard limits (see
+    _apply_hard_constraints), so they are the ones a result can have missed.
+    """
+    limits = []
+    if constraints.get("budget") is not None:
+        limits.append(f"budget ${constraints['budget']:.2f}")
+    if constraints.get("min_rating") is not None:
+        limits.append(f"minimum rating {constraints['min_rating']:.1f}★")
+    named = f" ({', '.join(limits)})" if limits else ""
+    return f"Nothing met your limits{named}; these are the closest results."
 
 
 def _format_reply(response) -> str:

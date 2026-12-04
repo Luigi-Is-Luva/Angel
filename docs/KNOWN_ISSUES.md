@@ -91,26 +91,7 @@ today's providers it may rarely trigger. Ways in:
   affiliate links. Each rule needs a test for what it must *not* match, next
   to the existing ones in `tests/test_sponsorship.py`.
 
-## 3. Validate location input
-
-`_extract_location` in `server.py` (NLIP) and the `lat`/`lng` fields of
-`POST /query` accept any number. NaN, infinity, and out-of-range coordinates
-(latitude 500) get through, and so does `true`, because Python treats a
-boolean as an integer. Bad coordinates then go to Google Places (which
-rejects them, failing that provider) and into distance math. Reject anything
-outside −90…90 / −180…180 or not finite, and treat it the same as no location.
-A good first issue: small, self-contained, easy to test.
-
-## 4. Say when nothing met the user's limits
-
-When every result breaks a hard limit (all over budget, say),
-`_apply_hard_constraints` in `ranker.py` returns all of them unfiltered, and
-the UI shows them as if they qualified. Showing something is reasonable, but
-the reply should say "nothing met your budget, here are the closest". That
-means a flag on the response, a line in the NLIP text reply, and a notice in
-the UI.
-
-## 5. Smaller cleanups
+## 3. Smaller cleanups
 
 - **Brave returns pages, not places.** Brave's web search results have no
   price, rating, or coordinates, so they only compete on text similarity (and

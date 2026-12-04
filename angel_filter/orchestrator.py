@@ -21,7 +21,13 @@ from angel_filter.geocode import (
     shortlist_for_enrichment,
 )
 from angel_filter.providers.base import BaseProvider, ProviderError, ProviderResult
-from angel_filter.ranker import QueryIntent, RankedResult, Ranker, detect_intent
+from angel_filter.ranker import (
+    QueryIntent,
+    RankedResult,
+    Ranker,
+    detect_intent,
+    limits_unmet,
+)
 from angel_filter.sponsorship import flag_sponsored
 
 logger = logging.getLogger(__name__)
@@ -35,6 +41,9 @@ class OrchestratorResponse:
     intent: QueryIntent
     constraints: QueryConstraints
     axis_scores: dict[str, float] | None = None  # P1/P2/P3 of the top result
+    # True when every result broke a hard limit (budget, minimum rating), so
+    # `ranked` holds the closest results rather than ones that qualified.
+    limits_unmet: bool = False
 
 
 class Orchestrator:
@@ -165,6 +174,7 @@ class Orchestrator:
             intent=intent,
             constraints=constraints,
             axis_scores=ranked[0].axis_scores if ranked else None,
+            limits_unmet=limits_unmet(all_results, constraints),
         )
 
     async def _safe_query(

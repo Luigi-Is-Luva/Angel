@@ -302,7 +302,7 @@ and tries to connect, without printing the password.
 | `RuntimeError: No providers configured` on startup | No provider variables are set. Set `OLLAMA_MODEL` at minimum. |
 | Searching in the UI fails with `HTTP 404`, or `/health` shows `"mode": "fallback"` | The NLIP libraries didn't import. Run `poetry install` again and make sure you started the server through `poetry run`. |
 | A provider is missing from `/health` | Its variable is missing or misspelled in `.env`, or you didn't restart after editing. |
-| Every result has "no data" for distance | No user location was sent, or `GOOGLE_PLACES_API_KEY` isn't set |
+| Every result has "no data" for distance | No user location was sent, or `GOOGLE_PLACES_API_KEY` isn't set. A location that isn't a real coordinate (not a finite number, or outside −90…90 / −180…180) is ignored the same way. |
 | The 3D chart says "visualization unavailable" | `static/plotly.min.js` hasn't been downloaded |
 | Searches fail with "Rate limit exceeded" or "Daily query budget exhausted" | You hit `ANGEL_USER_RATE_LIMIT` or `ANGEL_DAILY_QUERY_LIMIT`. Raise them in `.env` for local work, then restart. |
 | Tests fail with `'ModelField' object has no attribute 'type_'` | You're running them outside Poetry against a newer FastAPI. Use `poetry run pytest`. |
