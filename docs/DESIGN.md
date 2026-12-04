@@ -11,7 +11,7 @@ a **Before you change this** note so you don't undo one by accident.
 Every result that survives filtering gets one number:
 
 ```
-score = 0.50 × similarity        0–1
+score = 0.50 × similarity        0–1, calibrated (§2)
       + 0.35 × axis_score        0–1
       + 0.15 × consensus_factor  0–1
       − 0.20 if sponsored
@@ -26,7 +26,8 @@ weights are constants at the top of that file (`W_SIMILARITY`, `W_AXIS`,
 weight times a 0–1 value, so an unsponsored result always scores between 0 and
 1. Keep it that way when tuning. Folding a weight into its own term as well
 applies it twice and quietly shrinks that signal. `test_assemble_score.py`
-pins the constants.
+pins the constants. A weight only means what it says if its term actually
+spans 0–1 across real results; that's why similarity is calibrated (§2).
 
 ---
 
@@ -34,12 +35,70 @@ pins the constants.
 
 The **preference** (if the user gave one, otherwise the query) and each
 result's title and snippet are embedded. The cosine similarity between them is
-the score.
+the raw similarity, which is calibrated onto 0–1 before it's weighted (below).
 
 Embedding backends, in order: Ollama `nomic-embed-text` (local), then OpenAI
 `text-embedding-3-small` (for cloud deploys where Ollama can't run), then
-keyword overlap as a last resort. Ollama embedding calls run concurrently on
-the async client, so ranking N results costs about one round trip, not N.
+keyword overlap (the share of the query's words found in the result) as a last
+resort. Ollama embedding calls run concurrently on the async client, so
+ranking N results costs about one round trip, not N.
+
+### Calibration
+
+A term's real influence on the ranking is its weight times how far it varies
+across the candidates. Cosine similarities for one query sit in a narrow band
+(with `nomic-embed-text`, roughly 0.55–0.75), so uncalibrated, the "50%"
+similarity term separated the best and worst match by about 0.10, while the
+35% axis term, spanning 0–1, could separate them by 0.35. The stated weights
+described a ranking we didn't have.
+
+So each backend's raw value is mapped linearly from fixed bounds onto 0–1, and
+clamped. The bounds are `SIMILARITY_BOUNDS` in
+[ranker.py](../angel_filter/ranker.py):
+
+| Backend | Raw similarity | Bounds (low, high) |
+|---|---|---|
+| `ollama` | `nomic-embed-text` cosine | 0.40, 0.80 |
+| `openai` | `text-embedding-3-small` cosine | 0.15, 0.60 |
+| `keyword` | share of query words matched | 0.00, 0.60 |
+
+**These bounds are provisional.** They're estimates from each model's typical
+range, not measurements from this project's searches. They should be the 5th
+and 95th percentiles of raw similarity over real searches. To measure them,
+run:
+
+```bash
+poetry run python scripts/calibrate_similarity.py --near 40.758,-73.9855
+```
+
+It runs sample queries (or yours, with `--queries file.txt`) through your
+configured providers, scores every result with each backend it can reach, and
+prints the percentiles with ready-to-paste bounds. Every query is a real,
+paid fan-out.
+
+**Why fixed bounds, not each query's own minimum and maximum?** Min-max
+scaling per query has two problems:
+
+- **It amplifies noise.** A query has 5–40 candidates, so two near-ties get
+  stretched to 0 and 1, and a meaningless difference becomes the full 50%.
+- **It makes a result's score depend on the other results.** One unrelated
+  outlier stretches the range, squashes everyone else's similarity, and can
+  reorder them.
+
+Fixed bounds calibrate the instrument instead. The same raw value always gets
+the same score, and a set of weak matches still scores as weak.
+
+**Why only similarity?** The axis scores are already on an absolute 0–1 scale
+anchored to the user's limits (meeting a budget scores 0.75; §3), and §4's
+missing-data rules depend on 0.5 meaning "neutral". Rescaling them per query
+would turn a $9-versus-$10 difference into the axis term's full weight. The
+consensus factor only takes 0, 0.5 and 1, so it's already on the same scale.
+Neither was changed.
+
+Expect rankings to lean more on how well the text matches: that's the stated
+50% taking effect. Each result's `score_breakdown` carries `similarity` (the
+calibrated value that's weighted) and `similarity_raw` (what the backend
+measured), and the UI shows both.
 
 **An embedding failure never fails the search.** By the time the ranker runs,
 the providers have already been paid for. If the embedding call fails, that
@@ -48,9 +107,12 @@ next search. A probe that finds no backend is retried after 60 seconds, so a
 backend started after the server is picked up without a restart. The Ollama
 client times out after 30 seconds.
 
-**Before you change this:** if you change the embedding model, update
-`DEFAULT_EMBED_MODEL` in `ranker.py` and the docs. Keep every call async. A
-blocking call here stalls the whole server.
+**Before you change this:** if you change an embedding model, update
+`DEFAULT_EMBED_MODEL` or `OPENAI_EMBED_MODEL` in `ranker.py`, re-measure that
+backend's `SIMILARITY_BOUNDS`, and update the docs. Bounds measured for one
+model mean nothing for another. `test_similarity_calibration.py` pins the
+behaviour, not the numbers, so new bounds don't break it. Keep every call
+async. A blocking call here stalls the whole server.
 
 ---
 
@@ -246,6 +308,26 @@ because a false positive undermines the claim the project makes. That's why
 "sponsored by" is not a rule: event listings use it constantly. How often
 detection fires on real searches hasn't been measured; see
 [KNOWN_ISSUES.md](KNOWN_ISSUES.md#2-measure-and-extend-sponsored-detection).
+
+### The penalty after calibration
+
+The penalty was sized when similarity was uncalibrated. Back then, an ad
+needed a raw-cosine lead of 0.40 (0.20 ÷ 0.50) to make up the penalty on
+relevance alone. That's wider than `nomic-embed-text`'s whole band for a
+query, so it never happened: an ad could only climb on price, distance,
+rating or agreement.
+
+Now that similarity is calibrated (§2), an ad that's otherwise identical to an
+organic result outranks it when its calibrated similarity is 0.40 higher. That
+is 40% of the backend's band. With the provisional bounds, it's a raw lead of
+0.16 cosine for Ollama, 0.18 for OpenAI, or 24% more of the query's words for
+the keyword fallback. So relevance alone can now overcome the penalty, but
+only by a wide margin. That fits the thesis: an ad has to be clearly better.
+
+**The penalty stays at 0.20.** There's no labelled evaluation data to tune it
+against, and lowering it needs the team's agreement anyway. Revisit it once
+the bounds are measured. `test_similarity_calibration.py` pins the
+break-even, so changing a weight or the penalty moves it visibly.
 
 **Before you change this:** don't remove, reduce, or route around the penalty
 without the team (and your mentor) agreeing. Several other numbers are sized

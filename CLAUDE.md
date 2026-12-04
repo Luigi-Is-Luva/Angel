@@ -61,12 +61,17 @@ Reference implementations: `providers/brave.py` (search API),
     score = 0.50 × similarity + 0.35 × axis_score + 0.15 × consensus − (0.20 if sponsored)
 
 All in `_assemble_score` in `ranker.py`. The weights sum to 1.0; keep it so.
+`similarity` there is already calibrated: each backend's raw value is mapped
+onto 0–1 with fixed `SIMILARITY_BOUNDS` (`_calibrate_similarity`, see
+`docs/DESIGN.md` §2). Both scoring loops must calibrate; don't replace the
+fixed bounds with per-query min-max.
 
 The sponsored penalty is the **thesis of the project**. Do not remove, reduce,
 or bypass it without discussion. The missing-data rules in `_axis_bonus` are
 deliberate (see `docs/DESIGN.md` §4); if `test_axis_scoring.py` fails after a
-change, the change is probably wrong. If you change the embedding model,
-update `DEFAULT_EMBED_MODEL` and the docs.
+change, the change is probably wrong. If you change an embedding model,
+update `DEFAULT_EMBED_MODEL` or `OPENAI_EMBED_MODEL`, re-measure its bounds
+with `scripts/calibrate_similarity.py`, and update the docs.
 
 ## Database schema
 

@@ -127,7 +127,8 @@ takes you from an empty account to a working deployment.
 Every result gets one score:
 
 ```
-score = 0.50 × similarity    how well the text matches what you asked for
+score = 0.50 × similarity    how well the text matches what you asked for,
+                             rescaled so it spans 0–1 like the other terms
       + 0.35 × axis score    price (P1), distance (P2), rating (P3) vs. your limits
       + 0.15 × agreement     other providers named the same place (capped at 2)
       − 0.20 if sponsored
@@ -244,6 +245,8 @@ supabase/
   migrations/           schema, applied by Supabase's GitHub integration on merge
 scripts/
   check_database.py     diagnose the database connection; set its password safely
+  calibrate_similarity.py
+                        measure the similarity bounds the ranker rescales with
 tests/                  pytest suite, fully offline
 docs/
   HANDOFF.md            start here: the takeover checklist

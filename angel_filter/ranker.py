@@ -4,7 +4,9 @@ Scoring has four layers, applied in order:
 
   1. Semantic similarity — cosine similarity between the user preference
      embedding and the result text (via Ollama). Falls back to keyword
-     overlap when Ollama is offline.
+     overlap when Ollama is offline. Each backend's raw value is calibrated
+     onto 0-1 with fixed bounds (SIMILARITY_BOUNDS) so it is on the same
+     scale as the other terms.
 
   2. Real-gap axis scoring — compute actual deltas between the candidate's
      structured fields and the user's extracted constraints:
@@ -21,7 +23,7 @@ Scoring has four layers, applied in order:
   4. Sponsored penalty — explicit deduction for any ad-flagged result.
 
 Final score:
-    score = (W_SIMILARITY * similarity)     # similarity  in 0-1
+    score = (W_SIMILARITY * similarity)     # similarity  in 0-1 (calibrated)
             + (W_AXIS      * axis_score)    # axis_score  in 0-1
             + (W_CONSENSUS * c_factor)      # c_factor    in 0-1
             - (SPONSORED_PENALTY if sponsored)
@@ -55,6 +57,25 @@ W_CONSENSUS: float   = 0.15   # consensus contribution (capped)
 SPONSORED_PENALTY: float = 0.20   # raised — ads should be clearly demoted
 FUZZY_THRESHOLD: float   = 0.75   # embedding similarity above which two titles cluster
 DEFAULT_EMBED_MODEL: str = "nomic-embed-text"
+
+# --- Similarity calibration ---------------------------------------------------
+# A term's real influence on the ranking is its weight times its spread across
+# the candidates. Raw similarity sits in a narrow band that depends on the
+# backend (nomic-embed-text cosines for one query cluster around 0.55-0.75), so
+# 0.50 x raw similarity moved the ranking far less than 0.35 x an axis score
+# spanning 0-1, and the stated weights misled. Each backend's raw value is
+# mapped from (low, high) onto 0-1, clamped, before it is weighted.
+#
+# The bounds belong to the model, not the query: they should be the 5th and
+# 95th percentiles of raw similarity over real searches, measured with
+# scripts/calibrate_similarity.py. Re-measure whenever an embedding model
+# changes. PROVISIONAL: these are estimates from each model's typical range,
+# not yet measured on this project's searches. See docs/DESIGN.md §2.
+SIMILARITY_BOUNDS: dict[str, tuple[float, float]] = {
+    "ollama":  (0.40, 0.80),   # DEFAULT_EMBED_MODEL cosine
+    "openai":  (0.15, 0.60),   # OPENAI_EMBED_MODEL cosine
+    "keyword": (0.00, 0.60),   # share of query terms found in the result
+}
 
 
 # --- Query intent -------------------------------------------------------------
@@ -346,7 +367,8 @@ class Ranker:
 
         scored: list[RankedResult] = []
         for i, r in enumerate(results):
-            similarity = _cosine(pref_vec, embeddings[i])
+            raw = _cosine(pref_vec, embeddings[i])
+            similarity = _calibrate_similarity(raw, backend)
             axis_scores = _compute_gap_scores(r, constraints)
             c_count = consensus.get(i, 1)
             rationale = _explain(
@@ -354,6 +376,7 @@ class Ranker:
             )
             scored.append(_assemble_score(
                 r, similarity, axis_scores, c_count, intent, rationale,
+                raw_similarity=raw,
             ))
         return scored
 
@@ -370,9 +393,8 @@ def _score_with_keywords(
     pref_tokens = _tokens(user_preference)
     scored: list[RankedResult] = []
     for i, r in enumerate(results):
-        haystack = _tokens(f"{r.title} {r.snippet}")
-        overlap = len(pref_tokens & haystack)
-        similarity = overlap / max(len(pref_tokens), 1)
+        overlap, raw = _keyword_overlap(pref_tokens, r)
+        similarity = _calibrate_similarity(raw, "keyword")
         axis_scores = _compute_gap_scores(r, constraints)
         c_count = consensus.get(i, 1)
         rationale = (
@@ -383,8 +405,34 @@ def _score_with_keywords(
         )
         scored.append(_assemble_score(
             r, similarity, axis_scores, c_count, intent, rationale,
+            raw_similarity=raw,
         ))
     return scored
+
+
+def _keyword_overlap(pref_tokens: set[str], r: ProviderResult) -> tuple[int, float]:
+    """(matched terms, share of the preference's terms found in the result)."""
+    overlap = len(pref_tokens & _tokens(f"{r.title} {r.snippet}"))
+    return overlap, overlap / max(len(pref_tokens), 1)
+
+
+# --- Similarity calibration ---------------------------------------------------
+
+def _calibrate_similarity(raw: float, backend: str) -> float:
+    """Map a backend's raw similarity onto 0-1 with its SIMILARITY_BOUNDS.
+
+    Fixed bounds rather than rescaling each query's candidates (min-max):
+      - A query has 5-40 candidates, so its own min and max are noisy. Two
+        near-ties would be stretched to 0 and 1, turning a meaningless
+        difference into the full 50%.
+      - Min-max makes one result's score depend on which other results came
+        back. An unrelated outlier would squash everyone else's similarity
+        into a smaller range and could reorder them.
+    Fixed bounds calibrate the instrument instead: the same raw value always
+    gets the same score, and a weak candidate set scores weakly.
+    """
+    low, high = SIMILARITY_BOUNDS[backend]
+    return _clamp01((raw - low) / (high - low))
 
 
 # --- Shared score assembly ----------------------------------------------------
@@ -396,6 +444,7 @@ def _assemble_score(
     consensus_count: int,
     intent: QueryIntent,
     rationale: str,
+    raw_similarity: float | None = None,
 ) -> RankedResult:
     """Combine the four scoring components into a RankedResult.
 
@@ -406,6 +455,11 @@ def _assemble_score(
     repeatedly drifted when one was edited and the other missed. This is the
     single owner of that arithmetic; both paths pass their already-computed
     similarity and rationale in.
+
+    `similarity` is the calibrated 0-1 value (_calibrate_similarity) and
+    `raw_similarity` what the backend measured before calibration. The raw
+    value only travels in the breakdown, so the bounds can be audited and
+    re-measured; it defaults to `similarity` for callers with no raw value.
 
     Final formula (see the module docstring): every term is weight x (0-1
     value), the three weights sum to 1.0, and the sponsored penalty is
@@ -430,10 +484,14 @@ def _assemble_score(
         axis_scores=axis_scores,
         consensus_count=consensus_count,
         axis_scored=scored,
-        # Raw 0-1 value and weighted contribution for each term, so a consumer
-        # can show the arithmetic rather than restating the total.
+        # Each term's 0-1 value and weighted contribution, so a consumer can
+        # show the arithmetic rather than restating the total. similarity_raw
+        # is the backend's value before calibration and is not part of the sum.
         score_breakdown={
             "similarity": round(similarity, 4),
+            "similarity_raw": round(
+                similarity if raw_similarity is None else raw_similarity, 4
+            ),
             "similarity_weighted": round(W_SIMILARITY * similarity, 4),
             "axis": round(axis_bonus, 4),
             "axis_weighted": round(W_AXIS * axis_bonus, 4),

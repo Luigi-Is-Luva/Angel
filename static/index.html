@@ -851,8 +851,11 @@ function scoreBreakdown(r) {
        <span class="breakdown-val">${esc(val)}</span>
      </div>`;
 
+  // similarity is the backend's raw value rescaled onto 0-1 (SIMILARITY_BOUNDS
+  // in ranker.py). Show the raw one too, so the rescaling is visible.
+  const rawSim = typeof b.similarity_raw === "number" ? ` (raw ${b.similarity_raw.toFixed(2)})` : "";
   let html = `<div class="breakdown">`;
-  html += row("similarity", `0.50 × ${b.similarity.toFixed(2)}`, b.similarity_weighted.toFixed(3));
+  html += row("similarity", `0.50 × ${b.similarity.toFixed(2)}${rawSim}`, b.similarity_weighted.toFixed(3));
   html += row("axes (P1/P2/P3)", `0.35 × ${b.axis.toFixed(2)}`, b.axis_weighted.toFixed(3));
   html += row("provider consensus", `0.15 × ${b.consensus.toFixed(2)}`, b.consensus_weighted.toFixed(3));
   if (b.sponsored_penalty > 0) {
