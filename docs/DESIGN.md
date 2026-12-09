@@ -302,24 +302,87 @@ would lock in the winner before distance was ever measured.
 
 ## 6. Agreement between providers (15%)
 
-Results that several providers mention get a bonus. With embeddings, titles
-cluster together when their cosine similarity is ≥ 0.75, so "Joe's Pizza" and
-"Joe Pizza" match. The keyword fallback matches on a normalised title instead.
-**Results from the same provider never cluster together**, so one chatty
-provider can't manufacture its own agreement.
+A place that several providers name gets a bonus. Two things decide how big
+it is: whether the results really are the same place, and whether the
+providers are independent witnesses.
 
-The bonus scales with the number of *additional* providers that agree, capped
-at 2: one extra provider earns half the 15%, two or more earn all of it. The
-cap stops a mediocre result from winning just because everyone mentioned it.
+### Which results are the same place
+
+`_resolve_entities` groups the results into real-world places. Two results
+are the same place when:
+
+- **Their names match.** Names are compared after stripping qualifiers,
+  apostrophes and a plural "s", so "Joe's Pizza (Broadway)", "Joe's Pizza -
+  Greenwich Village - Yelp" and "Joes Pizza" all read "joe pizza". The two
+  names must share a distinctive word, so the generic words `geocode.py`
+  already ignores ("pizza", "cafe") can't make "Joe's Pizza" and "Prince
+  Street Pizza" one place. They must not carry different numbers ("Los Tacos
+  No. 1" and "No. 2"). Then one must be the other with words added ("Shake
+  Shack Madison Square Park"), or the two must score ≥ 0.90 on Jaro-Winkler,
+  which forgives "Katz's Deli" for "Katz's Delicatessen" but not "Joe's Pizza"
+  for "Joe's Shanghai".
+- **Nothing says they're different places.** Measured from the same user, one
+  place is one distance, so two distances more than 0.1 mile apart are two
+  places. That's what separates namesakes and branches of a chain. A provider
+  that lists two different names means two places.
+
+Groups merge only when this holds for **every pair** across them, so one
+vague "Shake Shack" can't chain "Shake Shack Madison" and "Shake Shack
+Brooklyn" together. Titles that look like articles ("The 10 Best Pizza
+Places") never match a place.
+
+This replaced two cruder rules. With embeddings, results clustered when their
+title and snippet had cosine ≥ 0.75, which on `nomic-embed-text` put different
+places on the same topic together. The keyword fallback needed identical
+titles, which split "Joe's Pizza" from "Joe's Pizza (Broadway)". Both paths now
+use the same resolver.
+
+### Independent witnesses
+
+The LLM providers (OpenAI, Gemini, Ollama, WatsonX) share much of their
+training data and all get an identical prompt, so they name the same famous
+places together whether or not those fit. By the Condorcet jury theorem,
+votes like that add little: agreement is only evidence when the witnesses
+are independent. Google Places and Brave look places up in separate real
+indexes.
+
+So votes are counted in independent witnesses (`_agreement_factor`). The first
+vote of each kind (`PROVIDER_KINDS`: grounded or LLM) is one witness, and a
+further vote of the same kind adds `REPEAT_VOTE_WEIGHTS`: a full witness for
+another grounded source, a quarter for another LLM. A provider missing from
+`PROVIDER_KINDS` counts as a kind of its own.
+
+Each vote is also weighted by where that provider ranked the place, using
+reciprocal rank fusion: `RRF(d) = Σ 1 / (k + rank)` with k = 60, scaled so a
+provider's top answer counts 1. RRF uses only each provider's own order (the
+`rank` field on `ProviderResult`), so it needs no calibration across their
+scores. With k = 60, a vote at rank 10 still counts 0.87.
+
+The first witness is the place's nomination, not agreement, so it's
+subtracted, and two more witnesses earn the full 15%:
+
+| Who named the place (all at rank 1) | Witnesses | Agreement |
+|---|---|---|
+| any one provider | 1 | 0 |
+| two LLMs | 1.25 | 0.125 |
+| all four LLMs | 1.75 | 0.375 |
+| Google Places + an LLM | 2 | 0.5 |
+| Google Places + Brave + an LLM | 3 | 1.0 (the cap) |
+
+The cap stops a mediocre result from winning just because everyone mentioned
+it. A provider naming a place twice votes once, at its better rank.
+
+**Before you change this:** `test_agreement.py` pins the matching rules, the
+independence weighting and the rank weighting. When you add a provider, add
+it to `PROVIDER_KINDS` (a test fails until you do), and have it set `rank`.
 
 ### Duplicates
 
-Clustering refuses same-provider matches, which is right for *counting*
-agreement but means copies of a venue aren't merged. Without an extra step, a
-venue every provider named took one slot per mention (one venue once held
-three of the top five). `_collapse_duplicates` runs after scoring and before
-`top_k`: it keeps the best-scoring copy, which keeps the agreement count it
-earned.
+Without an extra step, a venue every provider named took one slot per mention
+(one venue once held three of the top five). `_collapse_duplicates` runs after
+scoring and before `top_k` and keeps one entry per resolved place: the
+best-scoring copy, which keeps the agreement it earned. Namesakes the resolver
+kept apart, such as two branches at different distances, are both listed.
 
 ---
 

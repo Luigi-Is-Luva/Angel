@@ -82,7 +82,14 @@ Any bug fix should come with a test that fails without the fix.
 6. Export it from `angel_filter/providers/__init__.py`, and register it in
    `_build_orchestrator()` in [server.py](angel_filter/server.py), behind a
    check for its env variable.
-7. Add a test with canned responses (see
+7. Set `rank` on each result (1 = the provider's top answer), and add the
+   provider's `name` to `PROVIDER_KINDS` in
+   [ranker.py](angel_filter/ranker.py): `"grounded"` if it looks places up in
+   a real index, `"llm"` if a model answers from its training data. LLMs
+   agreeing with each other count for less than a grounded source does (see
+   [docs/DESIGN.md](docs/DESIGN.md#6-agreement-between-providers-15)), and
+   `test_agreement.py` fails until the provider is listed.
+8. Add a test with canned responses (see
    [tests/test_google_places.py](tests/test_google_places.py)).
 
 ## Updating the NLIP libraries

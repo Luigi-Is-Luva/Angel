@@ -251,6 +251,8 @@ def test_name_agreement_accepts_real_variation(asked, matched):
     ("Totally Fake Nonexistent Cafe XYZQ", "Kawaii Coffee - Vietnamese Coffee"),
     ("Imaginary Ramen Palace", "Blackstone Coffee Roaster"),
     ("Zzzq Bogus Diner", "Katz's Delicatessen"),
+    # Splitting on the apostrophe made every possessive name share "s".
+    ("Joe's Pizza", "Tom's Diner"),
 ])
 def test_name_agreement_rejects_unrelated_matches(asked, matched):
     assert _names_agree(asked, matched) is False

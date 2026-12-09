@@ -171,7 +171,7 @@ def _parse_results(
             snippet=vicinity or name,
             url=None,
             provider="google_places",
-            rank_in_provider=i,
+            rank=i + 1,
             price=price,
             distance=distance,
             rating=rating,

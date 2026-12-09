@@ -1,9 +1,8 @@
 """Tests for the embedding scoring path — the branch every other test skips.
 
 tests/test_orchestrator.py forces `_ollama_available = False` everywhere, so
-`_score_with_embeddings` and `_build_fuzzy_consensus` never run there. That
-blind spot is where the consensus double-weighting and the title-collision
-bugs both lived.
+`_score_with_embeddings` never runs there. That blind spot is where the
+consensus double-weighting bug lived.
 
 StubRanker below overrides the three embedding seams with a canned vector
 table, so the real scoring path runs with no network, no Ollama, and fully
@@ -20,8 +19,6 @@ from angel_filter.ranker import (
     W_CONSENSUS,
     QueryIntent,
     Ranker,
-    _build_fuzzy_consensus,
-    _cosine,
 )
 
 
@@ -54,14 +51,15 @@ class StubRanker(Ranker):
 
 # --- Fixtures -----------------------------------------------------------------
 
-# 3-element vectors are plenty to test clustering geometry. "Joe's Pizza" and
-# "Joe Pizza" sit close together (cosine ~0.99, above FUZZY_THRESHOLD=0.75);
-# "Terry Yaki" is orthogonal to both so it must not cluster with them.
+# The vectors only set each result's similarity to the query. Which results are
+# the same place is decided by name and distance (tests/test_agreement.py).
+# "Joe's Pizza" and "Prince Street Pizza" are equally similar to "pizza", so
+# agreement or the penalty is all that can separate them.
 _VECTORS = {
-    "pizza":        [1.0, 0.0, 0.0],
-    "Joe's Pizza":  [1.0, 0.1, 0.0],
-    "Joe Pizza":    [1.0, 0.15, 0.0],
-    "Terry Yaki":   [0.0, 0.0, 1.0],
+    "pizza":               [1.0, 0.0, 0.0],
+    "Joe's Pizza":         [1.0, 0.1, 0.0],
+    "Prince Street Pizza": [1.0, 0.1, 0.0],
+    "Terry Yaki":          [0.0, 0.0, 1.0],
 }
 
 
@@ -69,120 +67,71 @@ def _result(title: str, provider: str, **kwargs) -> ProviderResult:
     return ProviderResult(title=title, snippet="", provider=provider, **kwargs)
 
 
-# --- Consensus weighting ------------------------------------------------------
+# --- Agreement on the embedding path -------------------------------------------
 
 @pytest.mark.asyncio
-async def test_consensus_reaches_documented_weight():
-    """Two agreeing providers must contribute the full W_CONSENSUS.
+async def test_agreement_reaches_full_weight_with_independent_witnesses():
+    """Three independent providers naming a place earn the full W_CONSENSUS.
 
     Regression test for the double-weighting bug: c_bonus was pre-multiplied
     by CONSENSUS_BONUS and then multiplied by W_CONSENSUS again, capping the
-    real contribution at 0.0225 instead of the documented 0.15.
+    real contribution at 0.0225 instead of the documented 0.15. Places, Brave
+    and an LLM are three independent witnesses, two beyond the first.
     """
     ranker = StubRanker(_VECTORS)
 
-    # Same venue from three providers -> 2 extras -> full consensus weight.
     agreed = await ranker.rank("pizza", [
-        _result("Joe's Pizza", "openai"),
-        _result("Joe's Pizza", "gemini"),
-        _result("Joe's Pizza", "brave"),
+        _result("Joe's Pizza", p) for p in ("google_places", "brave", "openai")
     ], top_k=5)
-
-    # Same venue from one provider -> no consensus.
-    alone = await ranker.rank("pizza", [
-        _result("Joe's Pizza", "openai"),
-    ], top_k=5)
+    alone = await ranker.rank("pizza", [_result("Joe's Pizza", "openai")], top_k=5)
 
     assert agreed[0].consensus_count == 3
     assert alone[0].consensus_count == 1
 
     delta = agreed[0].score - alone[0].score
     assert delta == pytest.approx(W_CONSENSUS, abs=1e-3), (
-        f"consensus contributed {delta:.4f}, expected {W_CONSENSUS} "
+        f"agreement contributed {delta:.4f}, expected {W_CONSENSUS} "
         "— check for double-weighting in _score_with_embeddings"
     )
 
 
 @pytest.mark.asyncio
-async def test_consensus_caps_at_two_extra_providers():
-    """A fourth agreeing provider must not add more score than the third."""
+async def test_agreement_is_capped():
+    """Providers past full agreement add nothing, so a gang-up of weak results
+    can't outrank a strong one."""
     ranker = StubRanker(_VECTORS)
 
     three = await ranker.rank("pizza", [
-        _result("Joe's Pizza", p) for p in ("openai", "gemini", "brave")
+        _result("Joe's Pizza", p) for p in ("google_places", "brave", "openai")
     ], top_k=5)
-    four = await ranker.rank("pizza", [
-        _result("Joe's Pizza", p) for p in ("openai", "gemini", "brave", "watsonx")
+    five = await ranker.rank("pizza", [
+        _result("Joe's Pizza", p)
+        for p in ("google_places", "brave", "openai", "gemini", "watsonx")
     ], top_k=5)
 
-    assert four[0].score == pytest.approx(three[0].score, abs=1e-4), (
-        "consensus is not capped at 2 extra providers — a gang-up of weak "
-        "results could outrank a strong one"
-    )
+    assert five[0].score == pytest.approx(three[0].score, abs=1e-4)
 
-
-# --- Fuzzy clustering ---------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_fuzzy_clustering_groups_near_identical_titles():
-    """'Joe's Pizza' and 'Joe Pizza' from different providers must cluster."""
+async def test_embedding_path_counts_grounded_agreement_above_llm_agreement():
+    """Wiring: the embedding loop uses the independence-aware agreement.
+
+    The arithmetic itself is pinned in tests/test_agreement.py.
+    """
     ranker = StubRanker(_VECTORS)
 
     ranked = await ranker.rank("pizza", [
+        _result("Joe's Pizza", "google_places"),
         _result("Joe's Pizza", "openai"),
-        _result("Joe Pizza", "gemini"),
-        _result("Terry Yaki", "brave"),
+        _result("Prince Street Pizza", "gemini"),
+        _result("Prince Street Pizza", "ollama"),
     ], top_k=5)
 
     by_title = {r.result.title: r for r in ranked}
-    assert by_title["Joe's Pizza"].consensus_count == 2
-    assert by_title["Joe Pizza"].consensus_count == 2
-    assert by_title["Terry Yaki"].consensus_count == 1, (
-        "an unrelated venue was pulled into the pizza cluster"
-    )
-
-
-def test_same_provider_results_do_not_cluster():
-    """Two near-identical titles from ONE provider is not consensus.
-
-    Guards the `results[i].provider == results[j].provider` skip — without it
-    a single chatty provider could manufacture its own agreement.
-    """
-    results = [
-        _result("Joe's Pizza", "openai"),
-        _result("Joe Pizza", "openai"),
-    ]
-    embeddings = {0: _VECTORS["Joe's Pizza"], 1: _VECTORS["Joe Pizza"]}
-
-    counts = _build_fuzzy_consensus(results, embeddings, threshold=0.75)
-
-    assert counts[0] == 1
-    assert counts[1] == 1
-
-
-def test_consensus_is_keyed_by_index_not_title():
-    """Distinct venues sharing a normalised title must not overwrite each other.
-
-    Regression test for the collision bug: counts were keyed by _normalise(title),
-    so two different results with the same normalised title clobbered one another
-    and the union-find clustering was discarded at lookup time.
-    """
-    # Both normalise to "joes pizza" but they are separate cluster members.
-    results = [
-        _result("Joe's Pizza", "openai"),
-        _result("JOES PIZZA", "gemini"),
-        _result("Terry Yaki", "brave"),
-    ]
-    embeddings = {
-        0: _VECTORS["Joe's Pizza"],
-        1: _VECTORS["Joe Pizza"],
-        2: _VECTORS["Terry Yaki"],
-    }
-
-    counts = _build_fuzzy_consensus(results, embeddings, threshold=0.75)
-
-    assert set(counts.keys()) == {0, 1, 2}, "consensus map must be index-keyed"
-    assert counts[2] == 1
+    grounded, llms = by_title["Joe's Pizza"], by_title["Prince Street Pizza"]
+    assert grounded.consensus_count == llms.consensus_count == 2
+    assert grounded.score_breakdown["consensus"] > llms.score_breakdown["consensus"]
+    assert ranked[0] is grounded
 
 
 # --- Scoring path sanity ------------------------------------------------------
@@ -194,10 +143,10 @@ async def test_sponsored_penalty_applies_on_embedding_path():
 
     ranked = await ranker.rank("pizza", [
         _result("Joe's Pizza", "openai", sponsored=True),
-        _result("Joe Pizza", "gemini", sponsored=False),
+        _result("Prince Street Pizza", "gemini", sponsored=False),
     ], top_k=5)
 
-    assert ranked[0].result.title == "Joe Pizza", (
+    assert ranked[0].result.title == "Prince Street Pizza", (
         "sponsored result outranked an equally-similar organic one"
     )
     assert "sponsored" in ranked[1].rationale.lower()
@@ -235,26 +184,11 @@ async def test_rating_intent_separates_by_rating_under_constraint():
     )
 
 
-def test_stub_vectors_straddle_the_fuzzy_threshold():
-    """Guard the fixtures themselves: the canned geometry must be meaningful.
-
-    If someone edits _VECTORS and accidentally makes everything similar (or
-    nothing similar), the clustering tests above would pass or fail for
-    reasons unrelated to the clustering code.
-    """
-    close = _cosine(_VECTORS["Joe's Pizza"], _VECTORS["Joe Pizza"])
-    far = _cosine(_VECTORS["Joe's Pizza"], _VECTORS["Terry Yaki"])
-
-    assert close >= 0.75, f"fixture titles no longer cluster (cosine {close:.3f})"
-    assert far < 0.75, f"unrelated fixture titles now cluster (cosine {far:.3f})"
-
-
 # --- Duplicate collapsing -------------------------------------------------------
-# Consensus clustering refuses to group results from the same provider, which is
-# correct for counting agreement and wrong for deduplicating output — nothing
-# collapsed duplicates, so a venue every provider named took one slot per
-# mention. Observed live: "Shake Shack" held three of five. The consensus bonus
-# compounds it, since agreeing copies all score identically and land adjacent.
+# Nothing used to collapse duplicates, so a venue every provider named took one
+# slot per mention. Observed live: "Shake Shack" held three of five. The
+# agreement bonus compounds it, since agreeing copies score alike and land
+# adjacent. One entry is now kept per resolved place.
 
 def _r(title, provider, **kw):
     return ProviderResult(title=title, snippet=kw.pop("snippet", "s"), provider=provider, **kw)

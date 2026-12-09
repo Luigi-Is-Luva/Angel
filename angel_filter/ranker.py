@@ -15,10 +15,12 @@ Scoring has five layers, applied in order:
        P3 rating_gap   = min_rating         - candidate.rating (negative = meets threshold)
      Gaps are normalised to 0-1 and weighted by the detected intent axis.
 
-  3. Fuzzy consensus — candidates mentioned by multiple providers are boosted.
-     With an embedding backend, matching clusters on embedding distance so
-     "Joe's Pizza" and "Joe Pizza" group together; the keyword fallback
-     matches on normalised title instead. Capped at 2 extra providers.
+  3. Agreement — results are first resolved into real-world places, by name
+     (Jaro-Winkler on normalised names, qualifiers like "(Broadway)"
+     stripped) and by distance (one place is one distance from the user). A
+     place several providers name earns a bonus that counts independent
+     witnesses: grounded sources outweigh LLMs repeating each other, and
+     higher-ranked votes count more (reciprocal rank fusion). Capped.
 
   4. Limits — the user's budget and minimum rating are satisfaction
      functions, 1 within the limit and falling to 0 at the tolerance. They
@@ -30,7 +32,7 @@ Scoring has five layers, applied in order:
 Final score:
     base  = (W_SIMILARITY * similarity)     # similarity  in 0-1 (calibrated)
             + (W_AXIS      * axis_score)    # axis_score  in 0-1
-            + (W_CONSENSUS * c_factor)      # c_factor    in 0-1
+            + (W_CONSENSUS * agreement)     # agreement   in 0-1
     score = base * limits_multiplier        # LIMITS_FLOOR-1, 1 within limits
             - (SPONSORED_PENALTY if sponsored)
 
@@ -44,11 +46,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from enum import Enum
 
 from angel_filter.constraints import QueryConstraints
+from angel_filter.geocode import _GENERIC_WORDS, looks_like_a_venue
 from angel_filter.providers.base import ProviderResult
 
 logger = logging.getLogger(__name__)
@@ -61,8 +65,35 @@ W_AXIS: float        = 0.35   # axis score contribution (split across all 3 axes
 W_CONSENSUS: float   = 0.15   # consensus contribution (capped)
 
 SPONSORED_PENALTY: float = 0.20   # raised — ads should be clearly demoted
-FUZZY_THRESHOLD: float   = 0.75   # embedding similarity above which two titles cluster
 DEFAULT_EMBED_MODEL: str = "nomic-embed-text"
+
+# --- Agreement between providers ----------------------------------------------
+# Providers naming the same place is evidence only as far as they are
+# independent witnesses (the Condorcet jury theorem: correlated votes add
+# little). The grounded providers look places up in separate real indexes. The
+# LLMs share much of their training data and all get an identical prompt, so
+# they name the same famous places together whether or not those fit.
+# A provider missing from this table counts as a kind of its own.
+PROVIDER_KINDS: dict[str, str] = {
+    "google_places": "grounded",
+    "brave":         "grounded",
+    "openai":        "llm",
+    "gemini":        "llm",
+    "ollama":        "llm",
+    "watsonx":       "llm",
+}
+# The first vote of each kind for a place is one independent witness; a
+# further vote of the same kind adds this much. Places and Brave are different
+# indexes, so a second grounded vote is still a full witness; a second LLM
+# adds a quarter of one. A grounded source agreeing with an LLM (2 witnesses)
+# therefore outweighs two LLMs (1.25), or even all four (1.75).
+REPEAT_VOTE_WEIGHTS: dict[str, float] = {"grounded": 1.0, "llm": 0.25}
+AGREEMENT_CAP: float = 2.0   # witnesses beyond the first that earn the full W_CONSENSUS
+RRF_K: int = 60              # reciprocal rank fusion: a vote at rank r weighs (k+1)/(k+r)
+
+# --- Entity resolution ---------------------------------------------------------
+NAME_MATCH_THRESHOLD: float = 0.90   # Jaro-Winkler between normalised names
+SAME_PLACE_MILES: float = 0.10       # two measured distances further apart are two places
 
 # --- Similarity calibration ---------------------------------------------------
 # A term's real influence on the ranking is its weight times its spread across
@@ -213,6 +244,10 @@ class Ranker:
             return []
 
         constraints = constraints or QueryConstraints()
+        # Which real-world place each result is. Agreement counts providers per
+        # place, and duplicates are collapsed per place, so both need it.
+        entities = _resolve_entities(results)
+        agreement = _agreement(results, entities)
 
         scored: list[RankedResult] | None = None
         backend = None
@@ -231,9 +266,8 @@ class Ranker:
                     self._embed_all_ollama if backend == "ollama" else self._embed_all_openai
                 )
                 embeddings = await embed_all(results)
-                consensus  = _build_fuzzy_consensus(results, embeddings, FUZZY_THRESHOLD)
                 scored     = await self._score_with_embeddings(
-                    user_preference, results, intent, constraints, consensus,
+                    user_preference, results, intent, constraints, agreement,
                     embeddings, backend=backend,
                 )
             except Exception as exc:
@@ -250,14 +284,11 @@ class Ranker:
         if scored is None:
             if backend is None:
                 logger.warning("No embedding backend available — using keyword-overlap fallback.")
-            consensus = _build_token_consensus(results)
-            scored    = _score_with_keywords(
-                user_preference, results, intent, constraints, consensus
+            scored = _score_with_keywords(
+                user_preference, results, intent, constraints, agreement
             )
 
-        scored.sort(key=lambda r: r.score, reverse=True)
-        scored = _collapse_duplicates(scored)
-        return scored[:top_k]
+        return _collapse_duplicates(scored, entities)[:top_k]
 
     # -- private ---------------------------------------------------------------
 
@@ -379,7 +410,7 @@ class Ranker:
         results: list[ProviderResult],
         intent: QueryIntent,
         constraints: QueryConstraints,
-        consensus: dict[int, int],
+        agreement: list[tuple[int, float]],
         embeddings: dict[int, list[float]],
         backend: str = "ollama",
     ) -> list[RankedResult]:
@@ -390,13 +421,13 @@ class Ranker:
             raw = _cosine(pref_vec, embeddings[i])
             similarity = _calibrate_similarity(raw, backend)
             axis_scores = _compute_gap_scores(r, constraints)
-            c_count = consensus.get(i, 1)
+            c_count, c_factor = agreement[i]
             rationale = _explain(
                 similarity, axis_scores, intent, c_count, constraints, r.sponsored
             )
             scored.append(_assemble_score(
                 r, similarity, axis_scores, c_count, intent, rationale,
-                raw_similarity=raw, constraints=constraints,
+                raw_similarity=raw, constraints=constraints, agreement=c_factor,
             ))
         return scored
 
@@ -408,7 +439,7 @@ def _score_with_keywords(
     results: list[ProviderResult],
     intent: QueryIntent,
     constraints: QueryConstraints,
-    consensus: dict[int, int],
+    agreement: list[tuple[int, float]],
 ) -> list[RankedResult]:
     pref_tokens = _tokens(user_preference)
     scored: list[RankedResult] = []
@@ -416,7 +447,7 @@ def _score_with_keywords(
         overlap, raw = _keyword_overlap(pref_tokens, r)
         similarity = _calibrate_similarity(raw, "keyword")
         axis_scores = _compute_gap_scores(r, constraints)
-        c_count = consensus.get(i, 1)
+        c_count, c_factor = agreement[i]
         rationale = (
             f"[keyword fallback] {overlap} terms matched"
             + (f", {intent.value} axis" if intent != QueryIntent.GENERAL else "")
@@ -425,7 +456,7 @@ def _score_with_keywords(
         )
         scored.append(_assemble_score(
             r, similarity, axis_scores, c_count, intent, rationale,
-            raw_similarity=raw, constraints=constraints,
+            raw_similarity=raw, constraints=constraints, agreement=c_factor,
         ))
     return scored
 
@@ -466,16 +497,17 @@ def _assemble_score(
     rationale: str,
     raw_similarity: float | None = None,
     constraints: QueryConstraints | None = None,
+    agreement: float | None = None,
 ) -> RankedResult:
     """Combine the scoring components into a RankedResult.
 
     The embedding and keyword paths differ only in how they compute
     `similarity` (cosine vs. token overlap) and `rationale`. Everything after
-    that — axis weighting, consensus factor, limits, sponsored penalty, and
-    the final formula — is identical, and lived as two byte-for-byte copies
-    that repeatedly drifted when one was edited and the other missed. This is
-    the single owner of that arithmetic; both paths pass their
-    already-computed similarity and rationale in.
+    that — axis weighting, agreement, limits, sponsored penalty, and the
+    final formula — is identical, and lived as two byte-for-byte copies that
+    repeatedly drifted when one was edited and the other missed. This is the
+    single owner of that arithmetic; both paths pass their already-computed
+    similarity and rationale in.
 
     `similarity` is the calibrated 0-1 value (_calibrate_similarity) and
     `raw_similarity` what the backend measured before calibration. The raw
@@ -483,6 +515,9 @@ def _assemble_score(
     re-measured; it defaults to `similarity` for callers with no raw value.
 
     `constraints` are the user's limits; without them nothing is over a limit.
+
+    `agreement` is the 0-1 factor from _agreement. Omitted, the
+    `consensus_count` providers are taken as independent and unranked.
 
     Final formula (see the module docstring): every term is weight x (0-1
     value) and the three weights sum to 1.0. The limits then scale the whole
@@ -493,7 +528,9 @@ def _assemble_score(
     """
     scored = _axis_scored_mask(r)
     axis_bonus = _axis_bonus(axis_scores, intent, scored)
-    c_factor = min(consensus_count - 1, 2) / 2
+    c_factor = (
+        _clamp01((consensus_count - 1) / AGREEMENT_CAP) if agreement is None else agreement
+    )
     penalty = SPONSORED_PENALTY if r.sponsored else 0.0
     satisfaction, violations = _limit_satisfaction(r, constraints or QueryConstraints())
     multiplier = LIMITS_FLOOR + (1.0 - LIMITS_FLOOR) * satisfaction
@@ -765,90 +802,212 @@ def _axis_bonus(
     return disclosed * coverage + 0.5 * (1.0 - coverage)
 
 
-# --- Fuzzy consensus clustering -----------------------------------------------
+# --- Entity resolution --------------------------------------------------------
+# Agreement and duplicate collapsing both need to know when two results are the
+# same real-world place. Embedding similarity of title + snippet merged
+# different places on the same topic, and exact titles split "Joe's Pizza" from
+# "Joe's Pizza (Broadway)" while merging namesakes miles apart. Results are now
+# matched on their names, qualifiers stripped, and told apart by distance.
 
-def _build_fuzzy_consensus(
-    results: list[ProviderResult],
-    embeddings: dict[int, list[float]],
-    threshold: float,
-) -> dict[int, int]:
-    """Cluster results by embedding similarity, then count providers per cluster.
+# Where a name ends and a qualifier starts: "Joe's Pizza (Broadway)",
+# "Joe's Pizza - Greenwich Village - Yelp", "JOE'S PIZZA, New York City".
+_QUALIFIER = re.compile(r"\s*(?:[(\[]|\s[-–—|·@]\s|:\s|,\s)")
 
-    Two results are in the same cluster if their embeddings are above
-    `threshold` similar AND they come from different providers. The cluster
-    representative is the normalised title of the first member seen.
+
+def _resolve_entities(results: list[ProviderResult]) -> list[int]:
+    """Which real-world place each result is: one entity id per result.
+
+    Two results are the same place when their titles are the same or their
+    names match (_names_match), and nothing says otherwise
+    (_can_be_same_place). Groups merge only when that holds for every pair
+    across them, so a vague "Shake Shack" can't chain "Shake Shack Madison"
+    and "Shake Shack Brooklyn" into one place, nor two branches miles apart.
     """
-    n = len(results)
-    # Union-find cluster assignment
-    parent = list(range(n))
+    names = [_name_tokens(r.title) for r in results]
+    keys = [_normalise(r.title) for r in results]
 
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
+    def same_place(x: int, y: int) -> bool:
+        named_alike = (bool(keys[x]) and keys[x] == keys[y]) or _names_match(names[x], names[y])
+        return named_alike and _can_be_same_place(results[x], results[y])
 
-    def union(x: int, y: int) -> None:
-        parent[find(x)] = find(y)
-
-    for i in range(n):
-        for j in range(i + 1, n):
-            if results[i].provider == results[j].provider:
-                continue  # don't cluster results from the same provider
-            if _cosine(embeddings[i], embeddings[j]) >= threshold:
-                union(i, j)
-
-    # Count distinct providers per cluster
-    cluster_providers: dict[int, set[str]] = {}
-    for i, r in enumerate(results):
-        root = find(i)
-        cluster_providers.setdefault(root, set()).add(r.provider)
-
-    # Map each normalised title to the provider count of its cluster
-    counts: dict[int, int] = {}
-    for i, r in enumerate(results):
-        counts[i] = len(cluster_providers[find(i)])
-    return counts
+    entity = list(range(len(results)))
+    members = {i: [i] for i in range(len(results))}
+    for i in range(len(results)):
+        for j in range(i + 1, len(results)):
+            a, b = entity[i], entity[j]
+            if a == b or not same_place(i, j):
+                continue
+            if all(same_place(x, y) for x in members[a] for y in members[b]):
+                for x in members[b]:
+                    entity[x] = a
+                members[a] += members.pop(b)
+    return entity
 
 
-def _collapse_duplicates(scored: list[RankedResult]) -> list[RankedResult]:
-    """Keep one entry per real-world venue, best-scoring first.
+def _name_tokens(title: str) -> list[str] | None:
+    """The words that identify a result's place, normalised; None if not a place.
 
-    Consensus clustering deliberately refuses to group results from the same
-    provider, so one provider cannot manufacture its own agreement. That is the
-    right rule for *counting* providers and the wrong one for deduplicating
-    output: nothing collapsed the duplicates, so a venue every provider named
-    took a slot per mention. Observed live — "Shake Shack" held three of five.
-
-    The consensus bonus makes it worse rather than better: agreeing providers
-    all score identically, so the copies land adjacent at the top and crowd out
-    the rest of the ranking.
-
-    Runs after scoring so the surviving copy keeps the consensus count it
-    earned, and after the sort so the copy we keep is the best-scoring one.
-    Matching is on the normalised title, which is the same key the keyword
-    consensus path already trusts for identity.
+    Drops the qualifier, apostrophes, a leading "the" and a plural or
+    possessive "s", so "The Joe's Pizza (Broadway)" and "Joes Pizza" both read
+    "joe pizza". A title that doesn't look like a venue ("The 10 Best Tacos in
+    Brooklyn") gets None: a listicle is not a place, so it can't agree with one.
     """
-    seen: set[str] = set()
+    name = _QUALIFIER.split(title.strip(), maxsplit=1)[0]
+    if not looks_like_a_venue(name):
+        return None
+    name = name.lower().replace("'", "").replace("’", "").replace("&", " and ")
+    words = "".join(c if c.isalnum() else " " for c in name).split()
+    if words[:1] == ["the"]:
+        words = words[1:]
+    stemmed = [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+               for w in words]
+    return stemmed or None
+
+
+def _names_match(a: list[str] | None, b: list[str] | None) -> bool:
+    """Do two normalised names name the same place?
+
+    They must share a distinctive word, so generic ones ("pizza", "cafe") can't
+    make "Joe's Pizza" and "Prince Street Pizza" one place, and must not carry
+    different numbers ("Los Tacos No. 1" and "No. 2" are two places). Then
+    either one is the other with words added ("Shake Shack" / "Shake Shack
+    Madison Square Park"), or the two are close as strings by Jaro-Winkler,
+    which forgives "Katz's Deli" for "Katz's Delicatessen" but not "Joe's
+    Pizza" for "Joe's Shanghai".
+    """
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if not (_distinctive_words(a) & _distinctive_words(b)):
+        return False
+    numbers_a = {w for w in a if w.isdigit()}
+    numbers_b = {w for w in b if w.isdigit()}
+    if numbers_a and numbers_b and numbers_a != numbers_b:
+        return False
+    shorter, longer = sorted((a, b), key=len)
+    if longer[: len(shorter)] == shorter:
+        return True
+    return _jaro_winkler(" ".join(a), " ".join(b)) >= NAME_MATCH_THRESHOLD
+
+
+def _distinctive_words(words: list[str]) -> set[str]:
+    return {w for w in words if len(w) > 1 and w not in _GENERIC_WORDS}
+
+
+def _can_be_same_place(a: ProviderResult, b: ProviderResult) -> bool:
+    """False when something says two results are different places, whatever their names."""
+    # Measured from the same user, one place is one distance. This is what
+    # tells namesakes and branches of a chain apart.
+    if a.distance is not None and b.distance is not None:
+        if abs(a.distance - b.distance) > SAME_PLACE_MILES:
+            return False
+    # A provider that lists two different names means two places.
+    if a.provider == b.provider and _normalise(a.title) != _normalise(b.title):
+        return False
+    return True
+
+
+def _jaro_winkler(a: str, b: str) -> float:
+    """Jaro-Winkler similarity, 0-1: forgiving of typos and endings, strict about starts."""
+    if a == b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    window = max(max(len(a), len(b)) // 2 - 1, 0)
+    a_hit = [False] * len(a)
+    b_hit = [False] * len(b)
+    matches = 0
+    for i, ch in enumerate(a):
+        for j in range(max(0, i - window), min(len(b), i + window + 1)):
+            if not b_hit[j] and b[j] == ch:
+                a_hit[i] = b_hit[j] = True
+                matches += 1
+                break
+    if not matches:
+        return 0.0
+    a_seq = [c for c, hit in zip(a, a_hit) if hit]
+    b_seq = [c for c, hit in zip(b, b_hit) if hit]
+    transpositions = sum(x != y for x, y in zip(a_seq, b_seq)) / 2
+    jaro = (matches / len(a) + matches / len(b) + (matches - transpositions) / matches) / 3
+    prefix = 0
+    for x, y in zip(a[:4], b[:4]):
+        if x != y:
+            break
+        prefix += 1
+    return jaro + prefix * 0.1 * (1.0 - jaro)
+
+
+# --- Agreement ------------------------------------------------------------------
+
+def _agreement(
+    results: list[ProviderResult], entities: list[int],
+) -> list[tuple[int, float]]:
+    """(providers naming the place, 0-1 agreement factor) for each result."""
+    votes: dict[int, dict[str, int | None]] = {}
+    for r, e in zip(results, entities):
+        ranks = votes.setdefault(e, {})
+        # A provider naming the place twice votes once, at its better rank.
+        if r.provider not in ranks or _rank_weight(r.rank) > _rank_weight(ranks[r.provider]):
+            ranks[r.provider] = r.rank
+    factors = {e: _agreement_factor(ranks) for e, ranks in votes.items()}
+    return [(len(votes[e]), factors[e]) for e in entities]
+
+
+def _agreement_factor(ranks: dict[str, int | None]) -> float:
+    """How much independent support beyond its first vote a place has, 0-1.
+
+    Each vote is weighted by reciprocal rank fusion — RRF(d) = sum over
+    providers of 1 / (k + rank) — scaled so a provider's top answer counts 1.
+    RRF uses only each provider's own order, so it needs no calibration across
+    their scores. Votes are then counted in independent witnesses: the best
+    vote of each kind in full, further votes of that kind at
+    REPEAT_VOTE_WEIGHTS. The first witness is the place's nomination, not
+    agreement, so it is subtracted; AGREEMENT_CAP more earn the full term.
+    """
+    by_kind: dict[str, list[float]] = {}
+    for provider, rank in ranks.items():
+        kind = PROVIDER_KINDS.get(provider, provider)
+        by_kind.setdefault(kind, []).append(_rank_weight(rank))
+    witnesses = 0.0
+    for kind, weights in by_kind.items():
+        weights.sort(reverse=True)
+        witnesses += weights[0] + REPEAT_VOTE_WEIGHTS.get(kind, 1.0) * sum(weights[1:])
+    return _clamp01((witnesses - 1.0) / AGREEMENT_CAP)
+
+
+def _rank_weight(rank: int | None) -> float:
+    """A vote's RRF weight, (k + 1) / (k + rank): 1 for a provider's top answer.
+
+    A provider that gives no order votes as if for its top answer.
+    """
+    return 1.0 if rank is None else (RRF_K + 1) / (RRF_K + max(rank, 1))
+
+
+def _collapse_duplicates(
+    scored: list[RankedResult], entities: list[int],
+) -> list[RankedResult]:
+    """Best first, one entry per real-world place.
+
+    Without this a place every provider named took a slot per mention.
+    Observed live — "Shake Shack" held three of five, and the agreement bonus
+    made it worse, since the copies score alike and land together at the top.
+
+    Runs after scoring, so the copy kept is the best-scoring one and keeps the
+    agreement it earned. `scored` and `entities` are in the order of the results.
+    """
+    order = sorted(range(len(scored)), key=lambda i: scored[i].score, reverse=True)
+    seen: set[int] = set()
     unique: list[RankedResult] = []
-    for r in scored:
-        key = _normalise(r.result.title)
-        if not key or key in seen:
+    for i in order:
+        if entities[i] in seen or not _normalise(scored[i].result.title):
             continue
-        seen.add(key)
-        unique.append(r)
+        seen.add(entities[i])
+        unique.append(scored[i])
     dropped = len(scored) - len(unique)
     if dropped:
         logger.info("Collapsed %d duplicate result(s) before top-k", dropped)
     return unique
-
-
-def _build_token_consensus(results: list[ProviderResult]) -> dict[int, int]:
-    """Fallback consensus: simple normalised-title exact match across providers."""
-    providers_by_title: dict[str,set[str]] = {}
-    for r in results:
-        providers_by_title.setdefault(_normalise(r.title), set()).add(r.provider)
-    return {i: len(providers_by_title[_normalise(r.title)]) for i, r in enumerate(results)}
 
 
 # --- Maths & helpers ----------------------------------------------------------

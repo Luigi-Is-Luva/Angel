@@ -47,11 +47,14 @@ original author (@adonisja) is their mentor.
    `name`, implement `async query()`.
 2. Normalize into `ProviderResult`; never leak provider-specific shapes. Leave
    fields `None` when the provider doesn't really know them. Never invent a
-   price, distance, or rating.
+   price, distance, or rating. Set `rank` (1 = its top answer).
 3. Raise `ProviderError` on recoverable failures.
 4. Export from `providers/__init__.py`; register in `_build_orchestrator()` in
    `server.py` behind an env-variable check.
-5. Add a test with canned responses.
+5. Add its `name` to `PROVIDER_KINDS` in `ranker.py`: `"grounded"` if it looks
+   places up in a real index, `"llm"` if a model answers from training data.
+   This decides how much its agreement counts (`docs/DESIGN.md` §6).
+6. Add a test with canned responses.
 
 Reference implementations: `providers/brave.py` (search API),
 `providers/openai_provider.py` (LLM).

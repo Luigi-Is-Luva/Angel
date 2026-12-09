@@ -32,7 +32,7 @@ class ProviderResult:
     snippet: str
     url: str | None = None
     provider: str = ""                       # "openai", "gemini", "brave", ...
-    rank_in_provider: int = 0                # where this appeared in the provider's own list
+    rank: int | None = None                  # 1 = the provider's own top answer; None if unordered
     price: float | None = None               # P1 — price in dollars
     distance: float | None = None            # P2 — distance in miles from user
     rating: float | None = None              # P3 — star rating 0-5

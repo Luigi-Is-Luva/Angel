@@ -148,8 +148,12 @@ _GENERIC_WORDS = frozenset({
 
 
 def _significant_words(name: str) -> set[str]:
-    cleaned = "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in name.lower())
-    return {w for w in cleaned.split() if w and w not in _GENERIC_WORDS}
+    # Apostrophes are dropped rather than split on: splitting turned "Joe's"
+    # into "joe" + "s", and every possessive name then "agreed" with every
+    # other one on "s" ("Joe's Pizza" with "Tom's Diner").
+    low = name.lower().replace("'", "").replace("’", "")
+    cleaned = "".join(ch if ch.isalnum() or ch.isspace() else " " for ch in low)
+    return {w for w in cleaned.split() if len(w) > 1 and w not in _GENERIC_WORDS}
 
 
 def _names_agree(asked: str, matched: str) -> bool:

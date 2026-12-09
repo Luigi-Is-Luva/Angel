@@ -108,7 +108,7 @@ def _parse_results(payload: dict[str, Any], max_results: int) -> list[ProviderRe
             title=name,
             snippet=snippet,
             provider="gemini",
-            rank_in_provider=i,
+            rank=i + 1,
             price=_parse_float(c.get("price")),
             distance=None,  # AI has no location context
             rating=_parse_float(c.get("rating")),

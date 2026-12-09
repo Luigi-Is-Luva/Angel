@@ -65,7 +65,7 @@ class BraveProvider(BaseProvider):
                 snippet=item.get("description", "").strip(),
                 url=item.get("url"),
                 provider="brave",
-                rank_in_provider=i,
+                rank=i + 1,
                 sponsored=False,
             ))
         return [r for r in results if r.title]

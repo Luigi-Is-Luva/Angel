@@ -105,7 +105,8 @@ takes you from an empty account to a working deployment.
     ┌────────────────────────────────────────────────┐
     │  Ranker                                        │  ranker.py
     │   1. embed: Ollama → OpenAI → keyword overlap  │
-    │   2. group results several providers agree on  │
+    │   2. resolve results into places; weigh agree- │
+    │      ment by how independent the providers are │
     │   3. score each result; limits scale the score │
     │   4. collapse duplicates                       │
     └───────────────────┬────────────────────────────┘
@@ -130,7 +131,9 @@ Every result gets one score:
 score = ( 0.50 × similarity    how well the text matches what you asked for,
                                rescaled so it spans 0–1 like the other terms
         + 0.35 × axis score    price (P1), distance (P2), rating (P3) vs. your limits
-        + 0.15 × agreement )   other providers named the same place (capped at 2)
+        + 0.15 × agreement )   other providers named the same place, counted as
+                               independent witnesses: a search source agreeing
+                               with an LLM outweighs LLMs agreeing with each other
         × limits               1 within your budget and minimum rating, falling
                                the further over; results are never filtered out
         − 0.20 if sponsored
@@ -273,7 +276,8 @@ CLAUDE.md               instructions for Claude Code, if you use it
 | **Intent** | Which axis the user cares about most: price, distance, rating, or general. Guessed from keywords unless the user sets **priority**. |
 | **P1 / P2 / P3** | The three axes: price, distance, rating. |
 | **Axis score** | How well a result does on P1–P3 against the constraints, weighted by intent. |
-| **Agreement (consensus)** | A bonus when different providers name the same place. |
+| **Agreement (consensus)** | A bonus when different providers name the same place, weighted by how independent they are (grounded sources over LLMs) and how highly each ranked it. |
+| **Entity resolution** | Deciding which results are the same real-world place: matching names with qualifiers like "(Broadway)" stripped, and telling namesakes apart by distance. |
 | **Enrichment** | Geocoding venues that other providers named, so they can be scored on distance. |
 | **Conversation token** | NLIP's ID for a conversation. We store turns against it so "cheaper than that" works. |
 | **Turn mode** | The client's choice: `continue` a conversation or start a `new` one. |
