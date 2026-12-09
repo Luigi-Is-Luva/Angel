@@ -102,13 +102,51 @@
   .best-snippet { color: var(--muted); font-size: 14px; margin-bottom: 10px; }
   .consensus-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
   .consensus-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
-  .axis-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
-  .axis-chip { font-size: 12px; background: #202840; border-radius: 8px; padding: 4px 10px; }
-  .axis-chip span { color: var(--accent); font-weight: 600; }
-  /* An axis the provider never reported: muted and italic so "no data" reads as
-     an absence rather than as another measured value sitting alongside real ones. */
-  .axis-chip-missing { opacity: 0.55; }
-  .axis-chip-missing span { color: var(--muted); font-weight: 500; font-style: italic; }
+  
+  
+  .axis-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .axis-chip {
+    background: #141a29;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .axis-label {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .axis-number {
+    color: var(--accent);
+    font-size: 22px;
+    font-weight: 700;
+    margin: 4px 0 8px;
+  }
+  .axis-track {
+    background: #2a3450;
+    height: 5px;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .axis-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 999px;
+  }
+  .axis-chip-missing .axis-number {
+    color: var(--muted);
+    font-size: 16px;
+    font-weight: 500;
+  }
+  .axis-chip-missing .axis-track {
+    background: transparent;
+    border: 1px dashed var(--muted);
+  }
+
 
   /* Score bar */
   .score-bar-wrap { margin: 10px 0 6px; }
@@ -240,6 +278,40 @@
   /* Sponsored penalty banner */
   .penalty-banner { background: #3a2a1a; border: 1px solid #b4570844; border-radius: 10px; padding: 10px 16px; margin-bottom: 14px; font-size: 13px; color: var(--warn); display: flex; align-items: center; gap: 8px; }
   .penalty-banner-icon { font-size: 16px; flex-shrink: 0; }
+
+  
+  /* Search summary */
+  .summary-heading {
+    margin: 0 0 12px;
+    font-size: 20px;
+  }
+
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .summary-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+
+  .summary-number {
+    color: var(--accent);
+    font-size: 28px;
+    font-weight: 700;
+  }
+
+  .summary-label {
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  
 </style>
 </head>
 <body>
@@ -401,7 +473,9 @@
     </div>
   </form>
 
-  <!-- Viz shown ABOVE results so audience sees it without scrolling -->
+  <div id="out"></div>
+
+  <!-- Visualizations shown below recommendations -->
   <div id="viz-wrap" style="display:none" class="viz-section">
     <div class="viz-tabs">
       <button class="viz-tab active" onclick="switchTab('3d', this)">3D Scoring Space</button>
@@ -417,7 +491,7 @@
     </div>
   </div>
 
-  <div id="out"></div>
+  
 </main>
 
 <script>
@@ -779,7 +853,7 @@ form.addEventListener("submit", async (e) => {
     const data = parseNlipReply(await res.json());
     const scores = (data.results || []).map(r => r.score).filter(s => isFinite(s));
     _maxScore = scores.length ? Math.max(...scores) : 1;
-    // Render viz FIRST so it appears above results
+    // Render visualization before populating the results container
     if ((data.results || []).length > 0) {
       if (window.Plotly) {
         vizWrap.style.display = "block";
@@ -844,8 +918,25 @@ function render(data) {
     </div>`
   ).join("");
 
+  
   let html = `
+    <h2 class="summary-heading">Search results</h2>
+    <div class="summary-grid">
+      <div class="summary-card">
+        <div class="summary-number">${results.length}</div>
+        <div class="summary-label">Recommendations</div>
+      </div>
+      <div class="summary-card">
+        <div class="summary-number">${Array.isArray(data.providers_used) ? data.providers_used.length : "N/A"}</div>
+        <div class="summary-label">Providers used</div>
+      </div>
+      <div class="summary-card">
+        <div class="summary-number">${results.filter(r => r.sponsored === true).length}</div>
+        <div class="summary-label">Flagged as sponsored</div>
+      </div>
+    </div>
     <div class="meta">
+
       Providers: ${esc(used)}${failed ? " · failed: " + esc(failed) : ""}
       <span class="intent-badge">${esc(intent)}</span>
       ${data.cached ? `<span class="cache-badge">from cache</span>` : ""}
@@ -908,10 +999,10 @@ function render(data) {
       <span class="chip" style="background:${PROVIDER_COLORS[best.provider] || "#202840"}22;color:${PROVIDER_COLORS[best.provider] || "var(--muted)"}">
         ${esc(best.provider)}
       </span>
-      ${best.sponsored ? `<span class="chip sponsored" title="${esc(best.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">organic</span>`}
+      ${best.sponsored ? `<span class="chip sponsored" title="${esc(best.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">No sponsorship detected</span>`}
       ${(best.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(best.consensus_count))} agreed</span>` : ""}
     </div>
-    <div class="snippet" style="margin-top:8px"><em>${esc(best.rationale || "")}</em></div>
+    <div class="snippet" style="margin-top:8px"><em>${esc(typeof best.rationale === "string" && best.rationale.trim() ? best.rationale : "Explanation unavailable.")}</em></div>
   </div>`;
 
   if (results.length > 1) {
@@ -930,10 +1021,11 @@ function render(data) {
         <div class="row">
           <span class="chip">score ${esc(String(r.score))}</span>
           <span class="chip" style="background:${pColor}22;color:${pColor}">${esc(r.provider)}</span>
-          ${r.sponsored ? `<span class="chip sponsored" title="${esc(r.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">organic</span>`}
+          ${r.sponsored ? `<span class="chip sponsored" title="${esc(r.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">No sponsorship detected</span>`}
           ${(r.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(r.consensus_count))} agreed</span>` : ""}
         </div>
-        <div class="snippet"><em>${esc(r.rationale || "")}</em></div>
+        <div class="snippet"><em>${esc(typeof r.rationale === "string" && r.rationale.trim() ? r.rationale : "Explanation unavailable.")}</em></div>
+
       </div>`;
     });
     html += `</div>`;
@@ -1013,9 +1105,15 @@ function axisTitle(label, key, dead) {
 // score_breakdown rather than being recomputed here, so what is shown is what
 // actually ranked the result — including the sponsored penalty, which is the
 // project's thesis and was previously invisible on the winning card.
+  
+
 function scoreBreakdown(r) {
   const b = r.score_breakdown;
   if (!b) return "";
+
+  const fmt = (v, digits) =>
+    Number.isFinite(v) ? v.toFixed(digits) : "No data";
+
   const row = (term, calc, val, cls = "") =>
     `<div class="breakdown-row ${cls}">
        <span class="breakdown-term">${esc(term)}</span>
@@ -1024,61 +1122,89 @@ function scoreBreakdown(r) {
      </div>`;
 
   let html = `<div class="breakdown">`;
-  html += row("similarity", `0.50 × ${b.similarity.toFixed(2)}`, b.similarity_weighted.toFixed(3));
-  html += row("axes (P1/P2/P3)", `0.35 × ${b.axis.toFixed(2)}`, b.axis_weighted.toFixed(3));
-  html += row("provider consensus", `0.15 × ${b.consensus.toFixed(2)}`, b.consensus_weighted.toFixed(3));
-  if (b.sponsored_penalty > 0) {
+  html += row("similarity", `0.50 × ${fmt(b.similarity, 2)}`, fmt(b.similarity_weighted, 3));
+  html += row("axes (P1/P2/P3)", `0.35 × ${fmt(b.axis, 2)}`, fmt(b.axis_weighted, 3));
+  html += row("provider consensus", `0.15 × ${fmt(b.consensus, 2)}`, fmt(b.consensus_weighted, 3));
+
+  if (Number.isFinite(b.sponsored_penalty) && b.sponsored_penalty > 0) {
     html += row("sponsored penalty", "flat", `−${b.sponsored_penalty.toFixed(2)}`, "penalty");
   }
-  html += row("score", "", Number(r.score).toFixed(3), "breakdown-total");
+
+  html += row("score", "", fmt(r.score, 3), "breakdown-total");
   return html + `</div>`;
 }
+
 
 // The sponsored penalty, shown as what it did rather than as a label. Without
 // this the mechanism is invisible unless someone expands the demoted card and
 // reads the rationale sentence.
+
 function demotionCallout(results) {
-  const sponsored = results.filter(r => r.sponsored && r.score_breakdown);
+  const sponsored = results.filter(r => r.sponsored === true);
   if (!sponsored.length) return "";
 
-  // Where each result would have landed with the penalty added back. Ranking is
-  // by final score, so removing the penalty re-sorts the whole list.
-  const unpenalised = results
-    .map(r => ({ r, s: r.score + ((r.score_breakdown || {}).sponsored_penalty || 0) }))
-    .sort((a, b) => b.s - a.s);
+  const before = results.map(r => {
+    const penalty = r.score_breakdown?.sponsored_penalty;
+    const known = Number.isFinite(penalty) && penalty >= 0;
+    return {
+      r,
+      s: Number.isFinite(r.score) && known
+        ? r.score + penalty
+        : Number.isFinite(r.score) && r.sponsored === false && penalty == null
+          ? r.score : null
+    };
+  });
 
-  const lines = sponsored.map(sp => {
-    const actual = results.indexOf(sp) + 1;
-    const would = unpenalised.findIndex(x => x.r === sp) + 1;
-    // Why it was flagged, so a demotion is never a bare assertion.
-    const why = sp.sponsored_reason ? ` <span style="opacity:0.8">(${esc(sp.sponsored_reason)})</span>` : "";
-    if (would >= actual) {
-      // Penalised but already outranked on merit — say so rather than claim a
-      // demotion that did not happen.
-      return `<div>${esc(sp.title)}${why} — penalised, and did not place higher regardless.</div>`;
-    }
-    return `<div><strong>${esc(sp.title)}</strong>${why} would have ranked
-      <span class="demotion-move">#${would}</span> — penalised to
-      <span class="demotion-move">#${actual}</span>.</div>`;
+  const canCompare = before.every(x => Number.isFinite(x.s)) &&
+    new Set(before.map(x => x.s)).size === before.length;
+
+  if (canCompare) before.sort((a, b) => b.s - a.s);
+
+  const lines = sponsored.map(r => {
+    const reason = typeof r.sponsored_reason === "string"
+      && r.sponsored_reason.trim()
+      ? r.sponsored_reason : "Sponsorship reason unavailable.";
+
+    const actual = results.indexOf(r) + 1;
+    const would = canCompare ? before.findIndex(x => x.r === r) + 1 : null;
+
+    const impact = would === null ? "Ranking impact unavailable."
+      : `Estimated rank without penalty: #${would}; returned rank: #${actual}.`;
+
+    return `<div style="margin-top:8px">
+      <strong>${esc(r.title || "Recommendation")}</strong><br>
+      ${esc(reason)}<br>${esc(impact)}
+    </div>`;
   }).join("");
 
-  return `<div class="demotion">
-    <div class="demotion-head"><span>⚠</span><span>Sponsored content demoted</span></div>
-    <div class="demotion-body">${lines}
-      <div style="margin-top:6px;opacity:0.85">A flat −0.20 is subtracted from any
-      result flagged as sponsored, regardless of how well it matches.</div>
-    </div>
-  </div>`;
+  return `<details class="demotion" style="background:var(--card);border-color:var(--border)">
+    <summary style="cursor:pointer;font-weight:600">View sponsorship impact</summary>
+    <div class="demotion-body">${lines}</div>
+  </details>`;
 }
+
 
 function axisChips(r) {
-  const scores = r.axis_scores || {};
-  return AXIS_KEYS.filter(k => k in scores).map(k => {
-    const missing = !axisWasScored(r, k);
-    return `<div class="axis-chip${missing ? " axis-chip-missing" : ""}">` +
-           `${esc(k.replace("_", " "))}: <span>${esc(axisLabel(r, k))}</span></div>`;
+  const names = {
+    P1_price: "P1 · Price",
+    P2_distance: "P2 · Distance",
+    P3_rating: "P3 · Rating"
+  };
+  return AXIS_KEYS.map(k => {
+    const value = (r.axis_scores || {})[k];
+    const missing = !axisWasScored(r, k) || !Number.isFinite(value);
+    const label = missing ? "No data" : axisLabel(r, k);
+    const pct = missing ? 0 : Math.max(0, Math.min(100, value * 100));
+    return `<div class="axis-chip${missing ? " axis-chip-missing" : ""}">
+      <div class="axis-label">${esc(names[k])} score</div>
+      <div class="axis-number">${esc(label)}</div>
+      <div class="axis-track" aria-hidden="true">
+        ${missing ? "" : `<div class="axis-fill" style="width:${pct}%"></div>`}
+      </div>
+    </div>`;
   }).join("");
 }
+
 
 function render3D(results) {
   const xs = results.map(r => axisValue(r, "P1_price"));
@@ -1124,7 +1250,7 @@ function render3D(results) {
       axisLabel(r, "P1_price"),
       axisLabel(r, "P2_distance"),
       axisLabel(r, "P3_rating"),
-      r.sponsored ? "⚠ sponsored — penalty applied" : "organic",
+      r.sponsored ? "⚠ sponsored — penalty applied" : "No sponsorship detected",
     ]),
     hovertemplate:
       "<b>%{customdata[0]}</b><br>Provider: %{customdata[1]}<br>Score: %{customdata[2]}<br>" +
