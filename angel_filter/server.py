@@ -666,9 +666,9 @@ def _serialize_response(response) -> dict:
             "max_distance": response.constraints.max_distance,
             "min_rating": response.constraints.min_rating,
         },
-        # True when no result met the hard limits, so "results" holds the
-        # closest ones instead. A consumer must not present them as matches.
-        "limits_unmet": response.limits_unmet,
+        # True when no result met all the limits, so "results" holds the
+        # closest matches instead. A consumer must not present them as matches.
+        "no_exact_match": response.no_exact_match,
         "results": [
             {
                 "title": r.result.title,
@@ -692,6 +692,10 @@ def _serialize_response(response) -> dict:
                 # a 0.5 placeholder for the rest, so a consumer that ignores
                 # this cannot distinguish "mediocre" from "unknown".
                 "axis_scored": r.axis_scored,
+                # Limits are scored, not filtered, so a result over the budget
+                # can still be listed; these say which limits it broke.
+                "constraints_met": not r.violations,
+                "violations": r.violations,
             }
             for r in response.ranked
         ],
@@ -778,14 +782,16 @@ def _format_reply_from_payload(payload: dict) -> str:
     if not results:
         return "No results from any provider. Providers tried: " + ", ".join(used + failed)
     lines = []
-    if payload.get("limits_unmet"):
-        lines.append(_limits_unmet_note(payload.get("constraints") or {}))
+    if payload.get("no_exact_match"):
+        lines.append(_no_exact_match_note(payload.get("constraints") or {}))
     lines.append(f"Ranked {len(results)} results (providers used: {', '.join(used)}):")
     for i, r in enumerate(results, start=1):
         tag = ""
         if r.get("sponsored"):
             reason = r.get("sponsored_reason")
             tag = f" [SPONSORED: {reason}]" if reason else " [SPONSORED]"
+        if r.get("violations"):
+            tag += f" [{'; '.join(r['violations'])}]"
         lines.append(f"{i}. {r.get('title')}{tag} — {r.get('provider')} — {r.get('rationale')}")
         if r.get("url"):
             lines.append(f"   {r['url']}")
@@ -794,11 +800,11 @@ def _format_reply_from_payload(payload: dict) -> str:
     return "\n".join(lines)
 
 
-def _limits_unmet_note(constraints: dict) -> str:
-    """The reply's warning that nothing qualified, naming the hard limits.
+def _no_exact_match_note(constraints: dict) -> str:
+    """The reply's warning that nothing qualified, naming the limits.
 
-    Budget and minimum rating are the only hard limits (see
-    _apply_hard_constraints), so they are the ones a result can have missed.
+    Budget and minimum rating are the only limits a result can break (see
+    _limit_satisfaction in ranker.py), so they are the ones named.
     """
     limits = []
     if constraints.get("budget") is not None:
@@ -806,7 +812,7 @@ def _limits_unmet_note(constraints: dict) -> str:
     if constraints.get("min_rating") is not None:
         limits.append(f"minimum rating {constraints['min_rating']:.1f}★")
     named = f" ({', '.join(limits)})" if limits else ""
-    return f"Nothing met your limits{named}; these are the closest results."
+    return f"Nothing met all your limits{named}; closest matches shown."
 
 
 def _format_reply(response) -> str:

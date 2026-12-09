@@ -61,6 +61,7 @@
   .chip.sponsored { background: #3a2a1a; color: var(--warn); }
   .chip.good { background: #1a3a22; color: var(--good); }
   .chip.agreed { background: #1a2e3a; color: #6ad4ff; }
+  .chip.over-limit { background: #3a1a22; color: #ff8a9a; }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
   .error { color: var(--warn); }
@@ -126,7 +127,7 @@
      because it is informational rather than a warning. */
   .refine-banner { background: #16233a; border: 1px solid #2a4a7a; border-radius: 10px; padding: 10px 16px; margin-bottom: 14px; font-size: 13px; color: var(--accent); display: flex; align-items: center; gap: 8px; }
   .refine-banner-icon { font-size: 15px; flex-shrink: 0; }
-  /* Nothing met the hard limits: same shape again, in the penalty banner's
+  /* Nothing met all the limits: same shape again, in the penalty banner's
      warning colours. */
   .limits-banner { background: #3a2a1a; border: 1px solid #b45708; border-radius: 10px; padding: 10px 16px; margin-bottom: 14px; font-size: 13px; color: var(--warn); display: flex; align-items: center; gap: 8px; }
 
@@ -312,7 +313,7 @@ const PROGRESS_STAGES = [
   { at: 0,     text: p => `Asking ${p.length || "all"} providers in parallel` },
   { at: 6000,  text: () => "Collecting and normalising results" },
   { at: 14000, text: () => "Measuring real distances from your location" },
-  { at: 22000, text: () => "Scoring: similarity · axes · consensus · sponsored penalty" },
+  { at: 22000, text: () => "Scoring: similarity · axes · consensus · limits · sponsored penalty" },
 ];
 
 async function startProgress() {
@@ -710,7 +711,7 @@ function render(data) {
     return;
   }
 
-  html += limitsUnmetBanner(data);
+  html += noExactMatchBanner(data);
 
   // Sponsored demotion. Replaces a generic "N sponsored results were penalised"
   // line with what the penalty actually did to the ranking — the difference
@@ -738,6 +739,7 @@ function render(data) {
       </span>
       ${best.sponsored ? `<span class="chip sponsored" title="${esc(best.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">organic</span>`}
       ${(best.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(best.consensus_count))} agreed</span>` : ""}
+      ${violationChips(best)}
     </div>
     <div class="snippet" style="margin-top:8px"><em>${esc(best.rationale || "")}</em></div>
   </div>`;
@@ -760,6 +762,7 @@ function render(data) {
           <span class="chip" style="background:${pColor}22;color:${pColor}">${esc(r.provider)}</span>
           ${r.sponsored ? `<span class="chip sponsored" title="${esc(r.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">organic</span>`}
           ${(r.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(r.consensus_count))} agreed</span>` : ""}
+          ${violationChips(r)}
         </div>
         <div class="snippet"><em>${esc(r.rationale || "")}</em></div>
       </div>`;
@@ -858,6 +861,10 @@ function scoreBreakdown(r) {
   html += row("similarity", `0.50 × ${b.similarity.toFixed(2)}${rawSim}`, b.similarity_weighted.toFixed(3));
   html += row("axes (P1/P2/P3)", `0.35 × ${b.axis.toFixed(2)}`, b.axis_weighted.toFixed(3));
   html += row("provider consensus", `0.15 × ${b.consensus.toFixed(2)}`, b.consensus_weighted.toFixed(3));
+  // Over a limit, the sum above is scaled down rather than the result dropped.
+  if (b.limits_multiplier < 1) {
+    html += row("over your limits", `× ${b.limits_multiplier.toFixed(2)}`, `−${b.limits_reduction.toFixed(3)}`, "penalty");
+  }
   if (b.sponsored_penalty > 0) {
     html += row("sponsored penalty", "flat", `−${b.sponsored_penalty.toFixed(2)}`, "penalty");
   }
@@ -865,11 +872,11 @@ function scoreBreakdown(r) {
   return html + `</div>`;
 }
 
-// When every result broke a hard limit, the server shows the closest ones
-// rather than nothing. Say so, or they read as if they qualified. Budget and
-// minimum rating are the only hard limits, so they are the ones named.
-function limitsUnmetBanner(data) {
-  if (!data.limits_unmet) return "";
+// When every result broke a limit, what's listed is the closest matches. Say
+// so, or they read as if they qualified. Budget and minimum rating are the
+// only limits a result can break, so they are the ones named.
+function noExactMatchBanner(data) {
+  if (!data.no_exact_match) return "";
   const c = data.constraints || {};
   const limits = [];
   if (c.budget != null) limits.push(`budget $${Number(c.budget).toFixed(2)}`);
@@ -877,8 +884,16 @@ function limitsUnmetBanner(data) {
   const named = limits.length ? ` (${limits.join(", ")})` : "";
   return `<div class="limits-banner">
     <span class="refine-banner-icon">⚠</span>
-    <span>Nothing met your limits${esc(named)}. These are the closest results.</span>
+    <span>Nothing met all your limits${esc(named)}. Closest matches shown.</span>
   </div>`;
+}
+
+// One tag per limit a result broke ("$2.50 over budget"). Limits demote rather
+// than filter, so an over-budget result can be listed and has to say so.
+function violationChips(r) {
+  return (r.violations || [])
+    .map(v => `<span class="chip over-limit">${esc(v)}</span>`)
+    .join("");
 }
 
 // The sponsored penalty, shown as what it did rather than as a label. Without

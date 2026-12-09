@@ -93,6 +93,12 @@ today's providers it may rarely trigger. Ways in:
 
 ## 3. Smaller cleanups
 
+- **Distance isn't a limit yet.** Budget and minimum rating are scored as
+  satisfaction functions (DESIGN.md §3), but distance isn't, because
+  `extract_constraints` turns "nearby" into a 1-mile `max_distance` the user
+  never typed. To treat an explicit "within 2 miles" as a limit too, first
+  record whether the user stated the distance (a flag on `QueryConstraints`),
+  then add it to `_limit_satisfaction` for that case only.
 - **Brave returns pages, not places.** Brave's web search results have no
   price, rating, or coordinates, so they only compete on text similarity (and
   distance when enrichment can geocode the title). Places data would need

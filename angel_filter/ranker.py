@@ -1,6 +1,6 @@
 """Ranker — the brain of the Angel Filter.
 
-Scoring has four layers, applied in order:
+Scoring has five layers, applied in order:
 
   1. Semantic similarity — cosine similarity between the user preference
      embedding and the result text (via Ollama). Falls back to keyword
@@ -20,12 +20,18 @@ Scoring has four layers, applied in order:
      "Joe's Pizza" and "Joe Pizza" group together; the keyword fallback
      matches on normalised title instead. Capped at 2 extra providers.
 
-  4. Sponsored penalty — explicit deduction for any ad-flagged result.
+  4. Limits — the user's budget and minimum rating are satisfaction
+     functions, 1 within the limit and falling to 0 at the tolerance. They
+     scale the score instead of filtering, so a result just over budget is
+     demoted a little and one far over it sinks below the qualifying ones.
+
+  5. Sponsored penalty — explicit deduction for any ad-flagged result.
 
 Final score:
-    score = (W_SIMILARITY * similarity)     # similarity  in 0-1 (calibrated)
+    base  = (W_SIMILARITY * similarity)     # similarity  in 0-1 (calibrated)
             + (W_AXIS      * axis_score)    # axis_score  in 0-1
             + (W_CONSENSUS * c_factor)      # c_factor    in 0-1
+    score = base * limits_multiplier        # LIMITS_FLOOR-1, 1 within limits
             - (SPONSORED_PENALTY if sponsored)
 
 Every term is weight x (value in 0-1), and the three weights sum to 1.0, so
@@ -76,6 +82,20 @@ SIMILARITY_BOUNDS: dict[str, tuple[float, float]] = {
     "openai":  (0.15, 0.60),   # OPENAI_EMBED_MODEL cosine
     "keyword": (0.00, 0.60),   # share of query terms found in the result
 }
+
+# --- Limits as satisfaction functions -----------------------------------------
+# The budget and minimum rating used to be a cliff: a result more than 25% over
+# budget or 0.5★ under the minimum was dropped, and one short of that was not
+# touched, so $15.50 and $18 on a "$15" query were treated alike, and so were
+# $19 and $40. Each limit is now satisfied by degrees (_limit_satisfaction):
+# fully within it, falling linearly to zero at the old cutoff.
+BUDGET_TOLERANCE: float = 0.25   # share of the budget at which satisfaction hits 0
+RATING_TOLERANCE: float = 0.5    # stars under the minimum at which it hits 0
+# The share of its score a result keeps at zero satisfaction. Not 0, so results
+# past the tolerance still rank among themselves (they are the closest matches
+# when nothing qualifies); small, so they rank below almost anything within the
+# limits, as the filter they replace guaranteed.
+LIMITS_FLOOR: float = 0.10
 
 
 # --- Query intent -------------------------------------------------------------
@@ -130,6 +150,10 @@ class RankedResult:
     # away, leaving the UI with a bare 0.82 and no way to show what drove it —
     # including the sponsored penalty, which is the project's whole thesis.
     score_breakdown: dict[str, float] = field(default_factory=dict)
+    # The user's limits this result breaks, in words ("$2.50 over budget").
+    # Empty when it breaks none, including when it gave no data for a limit:
+    # missing data is not a violation.
+    violations: list[str] = field(default_factory=list)
 
 
 # --- Ranker -------------------------------------------------------------------
@@ -189,10 +213,6 @@ class Ranker:
             return []
 
         constraints = constraints or QueryConstraints()
-
-        results = _apply_hard_constraints(results, constraints)
-        if not results:
-            return []
 
         scored: list[RankedResult] | None = None
         backend = None
@@ -376,7 +396,7 @@ class Ranker:
             )
             scored.append(_assemble_score(
                 r, similarity, axis_scores, c_count, intent, rationale,
-                raw_similarity=raw,
+                raw_similarity=raw, constraints=constraints,
             ))
         return scored
 
@@ -405,7 +425,7 @@ def _score_with_keywords(
         )
         scored.append(_assemble_score(
             r, similarity, axis_scores, c_count, intent, rationale,
-            raw_similarity=raw,
+            raw_similarity=raw, constraints=constraints,
         ))
     return scored
 
@@ -445,37 +465,45 @@ def _assemble_score(
     intent: QueryIntent,
     rationale: str,
     raw_similarity: float | None = None,
+    constraints: QueryConstraints | None = None,
 ) -> RankedResult:
-    """Combine the four scoring components into a RankedResult.
+    """Combine the scoring components into a RankedResult.
 
     The embedding and keyword paths differ only in how they compute
     `similarity` (cosine vs. token overlap) and `rationale`. Everything after
-    that — axis weighting, consensus factor, sponsored penalty, and the final
-    formula — is identical, and lived as two byte-for-byte copies that
-    repeatedly drifted when one was edited and the other missed. This is the
-    single owner of that arithmetic; both paths pass their already-computed
-    similarity and rationale in.
+    that — axis weighting, consensus factor, limits, sponsored penalty, and
+    the final formula — is identical, and lived as two byte-for-byte copies
+    that repeatedly drifted when one was edited and the other missed. This is
+    the single owner of that arithmetic; both paths pass their
+    already-computed similarity and rationale in.
 
     `similarity` is the calibrated 0-1 value (_calibrate_similarity) and
     `raw_similarity` what the backend measured before calibration. The raw
     value only travels in the breakdown, so the bounds can be audited and
     re-measured; it defaults to `similarity` for callers with no raw value.
 
+    `constraints` are the user's limits; without them nothing is over a limit.
+
     Final formula (see the module docstring): every term is weight x (0-1
-    value), the three weights sum to 1.0, and the sponsored penalty is
-    subtracted last so an ad is demoted regardless of how well it matches.
+    value) and the three weights sum to 1.0. The limits then scale the whole
+    of that, not just the axis term: on its own the axis term carries 35%, so
+    a result far over budget could still outrank one within it on a better
+    text match. The sponsored penalty is subtracted last so an ad is demoted
+    regardless of how well it matches.
     """
     scored = _axis_scored_mask(r)
     axis_bonus = _axis_bonus(axis_scores, intent, scored)
     c_factor = min(consensus_count - 1, 2) / 2
     penalty = SPONSORED_PENALTY if r.sponsored else 0.0
+    satisfaction, violations = _limit_satisfaction(r, constraints or QueryConstraints())
+    multiplier = LIMITS_FLOOR + (1.0 - LIMITS_FLOOR) * satisfaction
 
-    final_score = (
+    base = (
         W_SIMILARITY * similarity
         + W_AXIS * axis_bonus
         + W_CONSENSUS * c_factor
-        - penalty
     )
+    final_score = base * multiplier - penalty
 
     return RankedResult(
         result=r,
@@ -486,7 +514,9 @@ def _assemble_score(
         axis_scored=scored,
         # Each term's 0-1 value and weighted contribution, so a consumer can
         # show the arithmetic rather than restating the total. similarity_raw
-        # is the backend's value before calibration and is not part of the sum.
+        # is the backend's value before calibration and is not part of the sum;
+        # limits_reduction is what the limits took off, so
+        #   score = the three *_weighted - limits_reduction - sponsored_penalty.
         score_breakdown={
             "similarity": round(similarity, 4),
             "similarity_raw": round(
@@ -497,58 +527,57 @@ def _assemble_score(
             "axis_weighted": round(W_AXIS * axis_bonus, 4),
             "consensus": round(c_factor, 4),
             "consensus_weighted": round(W_CONSENSUS * c_factor, 4),
+            "limits_multiplier": round(multiplier, 4),
+            "limits_reduction": round(base * (1.0 - multiplier), 4),
             "sponsored_penalty": round(penalty, 4),
         },
+        violations=violations,
     )
 
 
-# --- Hard constraint filtering ------------------------------------------------
+# --- Limits -------------------------------------------------------------------
 
-def _hard_limit_violation(r: ProviderResult, c: QueryConstraints) -> str | None:
-    """Why `r` clearly breaks a hard limit, or None if it doesn't.
+def _limit_satisfaction(r: ProviderResult, c: QueryConstraints) -> tuple[float, list[str]]:
+    """How far `r` satisfies the user's limits (0-1), and how it breaks them.
 
-    Only a result with data for that axis can break it, and only by a
-    significant margin (>25% over budget, >0.5★ below the minimum rating).
-    Results with no data for an axis pass — we don't penalize missing data.
+    Each limit is a satisfaction function rather than a pass/fail filter. For
+    a budget B:
+
+        u(price) = 1                                    if price <= B
+                 = max(0, 1 - (price - B) / (0.25 B))   otherwise
+
+    and the minimum rating falls the same way over 0.5★. Both reach zero
+    exactly where the hard filter used to cut results off. They combine by
+    product, so breaking both limits costs more than breaking one. A limit the
+    result gave no data for is not a violation: missing data is not evidence
+    (docs/DESIGN.md §4).
+
+    Distance is not a limit here. The old filter never enforced it, and
+    "nearby" sets a 1-mile max_distance the user never typed, so treating it
+    as a limit would demote results against a number nobody gave. It is still
+    scored on the P2 axis.
     """
-    # Budget: reject if price is more than 25% over budget
-    if c.budget is not None and r.price is not None:
-        if r.price > c.budget * 1.25:
-            return f"${r.price:.2f} exceeds budget ${c.budget:.2f}"
-    # Rating: reject if rating is more than 0.5 stars below minimum
-    if c.min_rating is not None and r.rating is not None:
-        if r.rating < c.min_rating - 0.5:
-            return f"{r.rating:.1f}★ below min rating {c.min_rating:.1f}★"
-    return None
+    satisfaction = 1.0
+    violations: list[str] = []
+    if c.budget is not None and r.price is not None and r.price > c.budget:
+        over = r.price - c.budget
+        # max(..., 1.0) guards a $0 budget, as in _compute_gap_scores.
+        satisfaction *= max(0.0, 1.0 - over / (BUDGET_TOLERANCE * max(c.budget, 1.0)))
+        violations.append(f"${over:.2f} over budget")
+    if c.min_rating is not None and r.rating is not None and r.rating < c.min_rating:
+        under = c.min_rating - r.rating
+        satisfaction *= max(0.0, 1.0 - under / RATING_TOLERANCE)
+        violations.append(f"{under:.2g}★ under minimum")
+    return satisfaction, violations
 
 
-def _apply_hard_constraints(
-    results: list[ProviderResult],
-    c: QueryConstraints,
-) -> list[ProviderResult]:
-    """Remove results that clearly violate hard constraints."""
-    filtered = []
-    for r in results:
-        violation = _hard_limit_violation(r, c)
-        if violation:
-            logger.debug("Hard filter: %s (%s)", r.title, violation)
-            continue
-        filtered.append(r)
+def no_exact_match(results: list[ProviderResult], c: QueryConstraints) -> bool:
+    """True when every result breaks at least one of the user's limits.
 
-    # Never return empty — if everything got filtered, return all results
-    # (better to show something than nothing). limits_unmet() reports this
-    # case so the reply can say the results are the closest, not qualifiers.
-    return filtered if filtered else results
-
-
-def limits_unmet(results: list[ProviderResult], c: QueryConstraints) -> bool:
-    """True when every result breaks a hard limit.
-
-    _apply_hard_constraints then keeps them all rather than show nothing, so
-    the ranking is of the closest results, not ones that qualified. Without
-    this flag the reply presented them as if they had.
+    Nothing is filtered out, so the ranking is then of the closest matches,
+    and the reply has to say so rather than present them as matches.
     """
-    return bool(results) and all(_hard_limit_violation(r, c) for r in results)
+    return bool(results) and all(_limit_satisfaction(r, c)[1] for r in results)
 
 
 # --- Real-gap axis scoring ----------------------------------------------------

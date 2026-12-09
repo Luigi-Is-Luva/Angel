@@ -58,9 +58,12 @@ Reference implementations: `providers/brave.py` (search API),
 
 ## When changing the ranker
 
-    score = 0.50 × similarity + 0.35 × axis_score + 0.15 × consensus − (0.20 if sponsored)
+    score = (0.50 × similarity + 0.35 × axis_score + 0.15 × consensus) × limits − (0.20 if sponsored)
 
 All in `_assemble_score` in `ranker.py`. The weights sum to 1.0; keep it so.
+`limits` is 1 within the budget and minimum rating and falls to `LIMITS_FLOOR`
+at the tolerance (`_limit_satisfaction`, `docs/DESIGN.md` §3). Nothing is
+filtered out; don't reintroduce a hard filter.
 `similarity` there is already calibrated: each backend's raw value is mapped
 onto 0–1 with fixed `SIMILARITY_BOUNDS` (`_calibrate_similarity`, see
 `docs/DESIGN.md` §2). Both scoring loops must calibrate; don't replace the

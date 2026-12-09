@@ -8,19 +8,20 @@ a **Before you change this** note so you don't undo one by accident.
 
 ## 1. The score
 
-Every result that survives filtering gets one number:
+Every result gets one number:
 
 ```
-score = 0.50 × similarity        0–1, calibrated (§2)
-      + 0.35 × axis_score        0–1
-      + 0.15 × consensus_factor  0–1
-      − 0.20 if sponsored
+score = ( 0.50 × similarity        0–1, calibrated (§2)
+        + 0.35 × axis_score        0–1
+        + 0.15 × consensus_factor  0–1 )
+        × limits                   0.10–1, 1 within the user's limits (§3)
+        − 0.20 if sponsored
 ```
 
 Both scoring paths (embeddings and the keyword fallback) compute this in one
 function, `_assemble_score` in [ranker.py](../angel_filter/ranker.py). The
 weights are constants at the top of that file (`W_SIMILARITY`, `W_AXIS`,
-`W_CONSENSUS`, `SPONSORED_PENALTY`).
+`W_CONSENSUS`, `LIMITS_FLOOR`, `SPONSORED_PENALTY`).
 
 **Before you change this:** the three weights add up to 1.0, and each term is a
 weight times a 0–1 value, so an unsponsored result always scores between 0 and
@@ -134,18 +135,56 @@ well, and beating it scores better, so the axis still separates results that
 all qualify. With a minimum of 4 stars, a 4.0★ result scores 0.60 on P3 and a
 5.0★ result scores 1.00.
 
-### Hard filters
+### Limits: satisfied by degrees, not filtered
 
-Before scoring, `_apply_hard_constraints` drops results that are **more than
-25% over budget** or **more than 0.5★ below the minimum rating**. A result
-with no data for an axis passes through. If the filter would remove
-everything, nothing is removed, because showing something beats showing
-nothing. The response then sets `limits_unmet`, the NLIP text reply opens with
-"Nothing met your limits (…); these are the closest results.", and the UI
-shows the same notice, so the closest results are never presented as matches.
+The budget and minimum rating used to be a hard filter. A result more than
+25% over budget or more than 0.5★ under the minimum was dropped, and one short
+of that wasn't touched. So on a "$15" query, $15.50 was treated like $18, and
+$19 like $40. If everything failed, the filter kept everything and nobody was
+told.
 
-The P3 scale is anchored to the same 0.5★ cutoff: a result sitting exactly on
-the filter boundary scores 0.0. The two thresholds agree by construction.
+Now each limit is a **satisfaction function** (`_limit_satisfaction`), as in
+fuzzy decision-making. For a budget B:
+
+```
+u(price) = 1                                    if price ≤ B
+         = max(0, 1 − (price − B) / (0.25 B))   otherwise
+```
+
+The minimum rating works the same way over 0.5★. Each reaches zero exactly
+where the old filter cut off, and the two combine by product, so breaking both
+costs more than breaking one. A result with no data for a limit doesn't break
+it (§4).
+
+The satisfaction scales the result's score:
+`limits = 0.10 + 0.90 × satisfaction`. Three choices are deliberate:
+
+- **It scales the whole score, not just the axis term.** The axis term carries
+  35%, so scaling only that would let a result far over budget outrank one
+  within it on a better text match alone: a perfect match at $40 would keep
+  0.50 from similarity. Scaled whole, it sinks below almost every qualifying
+  result, as the filter it replaces guaranteed.
+- **The floor is 0.10, not 0.** Results past the tolerance keep their order
+  among themselves, so when nothing qualifies, the list is still the closest
+  matches first rather than an arbitrary tie at zero.
+- **Distance isn't a limit.** The old filter never enforced it, and "nearby"
+  sets a 1-mile `max_distance` the user never typed, so it would demote
+  results against a number nobody gave. Distance is still scored on P2.
+
+Every result carries its `violations` ("$2.50 over budget",
+"0.3★ under minimum") and `constraints_met`, and the UI tags each card. When
+every result breaks a limit, the response sets `no_exact_match`, the NLIP
+text reply opens with "Nothing met all your limits (…); closest matches
+shown.", and the UI shows the same banner. `score_breakdown` shows the
+multiplier and what it took off (`limits_multiplier`, `limits_reduction`).
+
+The P3 scale is anchored to the same 0.5★ tolerance: a result 0.5★ under the
+minimum scores 0.0 on P3 and has zero satisfaction. The two agree by
+construction.
+
+**Before you change this:** `test_soft_constraints.py` pins the formula, the
+whole-score scaling and the floor. If you change `RATING_TOLERANCE`, change
+the P3 gap score in `_compute_gap_scores` so the two still agree.
 
 ### Intent and priority
 

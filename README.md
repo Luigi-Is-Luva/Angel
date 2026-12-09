@@ -104,10 +104,10 @@ takes you from an empty account to a working deployment.
                         ▼
     ┌────────────────────────────────────────────────┐
     │  Ranker                                        │  ranker.py
-    │   1. hard constraint filter                    │
-    │   2. embed: Ollama → OpenAI → keyword overlap  │
-    │   3. group results several providers agree on  │
-    │   4. score each result, collapse duplicates    │
+    │   1. embed: Ollama → OpenAI → keyword overlap  │
+    │   2. group results several providers agree on  │
+    │   3. score each result; limits scale the score │
+    │   4. collapse duplicates                       │
     └───────────────────┬────────────────────────────┘
                         │  text summary + structured JSON submessage
                         ▼
@@ -127,11 +127,13 @@ takes you from an empty account to a working deployment.
 Every result gets one score:
 
 ```
-score = 0.50 × similarity    how well the text matches what you asked for,
-                             rescaled so it spans 0–1 like the other terms
-      + 0.35 × axis score    price (P1), distance (P2), rating (P3) vs. your limits
-      + 0.15 × agreement     other providers named the same place (capped at 2)
-      − 0.20 if sponsored
+score = ( 0.50 × similarity    how well the text matches what you asked for,
+                               rescaled so it spans 0–1 like the other terms
+        + 0.35 × axis score    price (P1), distance (P2), rating (P3) vs. your limits
+        + 0.15 × agreement )   other providers named the same place (capped at 2)
+        × limits               1 within your budget and minimum rating, falling
+                               the further over; results are never filtered out
+        − 0.20 if sponsored
 ```
 
 The three weights add up to 1.0, so every unsponsored result scores between 0
