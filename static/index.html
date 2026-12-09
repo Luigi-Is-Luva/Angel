@@ -240,6 +240,40 @@
   /* Sponsored penalty banner */
   .penalty-banner { background: #3a2a1a; border: 1px solid #b4570844; border-radius: 10px; padding: 10px 16px; margin-bottom: 14px; font-size: 13px; color: var(--warn); display: flex; align-items: center; gap: 8px; }
   .penalty-banner-icon { font-size: 16px; flex-shrink: 0; }
+
+  
+  /* Search summary */
+  .summary-heading {
+    margin: 0 0 12px;
+    font-size: 20px;
+  }
+
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .summary-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+
+  .summary-number {
+    color: var(--accent);
+    font-size: 28px;
+    font-weight: 700;
+  }
+
+  .summary-label {
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  
 </style>
 </head>
 <body>
@@ -846,8 +880,25 @@ function render(data) {
     </div>`
   ).join("");
 
+  
   let html = `
+    <h2 class="summary-heading">Search results</h2>
+    <div class="summary-grid">
+      <div class="summary-card">
+        <div class="summary-number">${results.length}</div>
+        <div class="summary-label">Recommendations</div>
+      </div>
+      <div class="summary-card">
+        <div class="summary-number">${Array.isArray(data.providers_used) ? data.providers_used.length : "N/A"}</div>
+        <div class="summary-label">Providers used</div>
+      </div>
+      <div class="summary-card">
+        <div class="summary-number">${results.filter(r => r.sponsored === true).length}</div>
+        <div class="summary-label">Flagged as sponsored</div>
+      </div>
+    </div>
     <div class="meta">
+
       Providers: ${esc(used)}${failed ? " · failed: " + esc(failed) : ""}
       <span class="intent-badge">${esc(intent)}</span>
       ${data.cached ? `<span class="cache-badge">from cache</span>` : ""}
