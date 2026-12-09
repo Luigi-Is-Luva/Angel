@@ -98,7 +98,10 @@ async def test_embedding_call_yields_to_the_event_loop():
     finally:
         bg.cancel()
 
-    assert ticks > 5, (
+    # A blocking call gives 0 ticks: the ticker can't run until it returns.
+    # The bar is low because a 5ms sleep can't tick every 5ms on Windows, whose
+    # ~15.6ms timer gave 5-9 ticks here; "> 5" failed about one run in ten.
+    assert ticks >= 3, (
         f"background task ticked only {ticks} times during a 0.1s embedding — "
         "the call is blocking the event loop instead of yielding"
     )
