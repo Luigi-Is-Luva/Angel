@@ -853,23 +853,26 @@ form.addEventListener("submit", async (e) => {
     const data = parseNlipReply(await res.json());
     const scores = (data.results || []).map(r => r.score).filter(s => isFinite(s));
     _maxScore = scores.length ? Math.max(...scores) : 1;
-    // Render visualization before populating the results container
-    if ((data.results || []).length > 0) {
-      if (window.Plotly) {
+    
+    // Display recommendations first
+    render(data);
+
+    // Visualization failures must not interrupt search results
+    if ((data.results || []).length > 0 && window.Plotly) {
+      try {
         vizWrap.style.display = "block";
-        render3D(data.results);
-        renderRadar(data.results.slice(0, 3));
-        setTimeout(() => {
-          document.getElementById("plot-3d").classList.add("loaded");
-          autoRotate();
-        }, 100);
-      } else {
-        vizWrap.style.display = "block";
-        document.getElementById("plot-3d").innerHTML =
-          `<div class="plot-unavailable">3D visualization unavailable — download plotly.min.js into static/ to enable it.</div>`;
+
+        await render3D(data.results);
+        await renderRadar(data.results.slice(0, 3));
+
+        document.getElementById("plot-3d").classList.add("loaded");
+        autoRotate();
+      } catch (vizError) {
+        console.warn("Visualization unavailable:", vizError);
+        vizWrap.style.display = "none";
       }
     }
-    render(data);
+
     // Only a query that actually returned counts as a turn — a failed request
     // must not make the next one look like a follow-up to something that never
     // happened.
@@ -987,7 +990,7 @@ function render(data) {
     <div class="best-label">Angel Filter's best answer</div>
     <div class="best-title">${esc(best.title)}</div>
     <div class="best-snippet">${esc(best.snippet || "")}</div>
-    ${safeLink(best.url, "best-snippet")}
+    ${safeLink(best, "best-snippet")}
     ${(best.consensus_count || 0) > 1
       ? `<div class="consensus-bar"><div class="consensus-dot"></div>${esc(String(best.consensus_count))} providers agreed on this answer</div>`
       : ""}
@@ -1015,7 +1018,7 @@ function render(data) {
         <span class="card-title">${esc(r.title)}</span>
         ${r.sponsored ? `<span class="chip sponsored" style="font-size:11px;margin-left:6px" title="${esc(r.sponsored_reason || "flagged as sponsored")}">sponsored</span>` : ""}
         <div class="snippet">${esc(r.snippet || "")}</div>
-        ${safeLink(r.url, "snippet")}
+        ${safeLink(r, "snippet")}
         <div class="axis-row">${axisChips(r)}</div>
         ${scoreBar(r.score, r.sponsored ? "#b45309" : pColor)}
         <div class="row">
@@ -1035,11 +1038,45 @@ function render(data) {
 }
 
 // Fix: accept cssClass param so best-card uses "best-snippet" and others use "snippet"
-function safeLink(url, cssClass) {
-  if (!url) return "";
-  if (!/^https?:\/\//i.test(url)) return "";
-  return `<div class="${cssClass}"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a></div>`;
+
+function safeLink(result, cssClass) {
+  const raw = result?.url;
+  const title = typeof result?.title === "string" ? result.title.trim() : "";
+  const missing = raw == null || (typeof raw === "string" && !raw.trim());
+  let source = null;
+
+  if (typeof raw === "string") {
+    const value = raw.trim();
+    try {
+      if (/^https?:\/\//i.test(value) && !/[\s\\\u0000-\u001f\u007f]/u.test(value)) {
+        const parsed = new URL(value);
+        if (parsed.hostname && !parsed.username && !parsed.password &&
+            ["http:", "https:"].includes(parsed.protocol)) {
+          source = parsed;
+        }
+      }
+    } catch {
+      // An invalid URL must never interrupt the recommendation.
+    }
+  }
+
+  const sourceHtml = source
+    ? `<a href="${esc(source.href)}" target="_blank" rel="noopener noreferrer">View provider source (${esc(source.hostname)})</a>`
+    : `<span style="color:var(--muted)">${missing ? "Source link unavailable" : "Invalid source link"}</span>`;
+
+  const search = new URL("https://www.google.com/search");
+  search.searchParams.set("q", title);
+  const searchHtml = title
+    ? `<a href="${esc(search.href)}" target="_blank" rel="noopener noreferrer">Search for this recommendation</a>`
+    : "";
+
+  return `<div class="${esc(cssClass)}" style="margin-bottom:10px;overflow-wrap:anywhere">
+    <div>${sourceHtml}</div>
+    <div style="font-size:12px;color:var(--muted)">Recommendation not independently verified.</div>
+    ${searchHtml ? `<div>${searchHtml}</div>` : ""}
+  </div>`;
 }
+
 
 // Fix: guard NaN, clamp 0-100
 function scoreBar(score, color) {
@@ -1302,7 +1339,7 @@ function render3D(results) {
 
   const el = document.getElementById("plot-3d");
   el._layout = layout;
-  Plotly.newPlot("plot-3d", [...lineTraces, penaltyZone, pointTrace, originTrace, ...legendTraces], layout, {responsive:true, displayModeBar:false});
+  return Plotly.newPlot("plot-3d", [...lineTraces, penaltyZone, pointTrace, originTrace, ...legendTraces], layout, {responsive:true, displayModeBar:false});
 }
 
 function renderRadar(top3) {
@@ -1325,7 +1362,7 @@ function renderRadar(top3) {
       hovertemplate:`<b>${esc(r.title)}</b><br>%{theta}: %{customdata}<extra></extra>`,
     };
   });
-  Plotly.newPlot("plot-radar", traces, {
+  return Plotly.newPlot("plot-radar", traces, {
     polar:{
       bgcolor:"rgba(0,0,0,0)",
       radialaxis:{visible:true,range:[0,1],color:"#93a0b8",gridcolor:"rgba(255,255,255,0.08)"},
