@@ -910,7 +910,7 @@ function render(data) {
       <span class="chip" style="background:${PROVIDER_COLORS[best.provider] || "#202840"}22;color:${PROVIDER_COLORS[best.provider] || "var(--muted)"}">
         ${esc(best.provider)}
       </span>
-      ${best.sponsored ? `<span class="chip sponsored" title="${esc(best.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">organic</span>`}
+      ${best.sponsored ? `<span class="chip sponsored" title="${esc(best.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">No sponsorship detected</span>`}
       ${(best.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(best.consensus_count))} agreed</span>` : ""}
     </div>
     <div class="snippet" style="margin-top:8px"><em>${esc(best.rationale || "")}</em></div>
@@ -932,7 +932,7 @@ function render(data) {
         <div class="row">
           <span class="chip">score ${esc(String(r.score))}</span>
           <span class="chip" style="background:${pColor}22;color:${pColor}">${esc(r.provider)}</span>
-          ${r.sponsored ? `<span class="chip sponsored" title="${esc(r.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">organic</span>`}
+          ${r.sponsored ? `<span class="chip sponsored" title="${esc(r.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">No sponsorship detected</span>`}
           ${(r.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(r.consensus_count))} agreed</span>` : ""}
         </div>
         <div class="snippet"><em>${esc(r.rationale || "")}</em></div>
@@ -1126,7 +1126,7 @@ function render3D(results) {
       axisLabel(r, "P1_price"),
       axisLabel(r, "P2_distance"),
       axisLabel(r, "P3_rating"),
-      r.sponsored ? "⚠ sponsored — penalty applied" : "organic",
+      r.sponsored ? "⚠ sponsored — penalty applied" : "No sponsorship detected",
     ]),
     hovertemplate:
       "<b>%{customdata[0]}</b><br>Provider: %{customdata[1]}<br>Score: %{customdata[2]}<br>" +
