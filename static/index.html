@@ -202,8 +202,6 @@
   /* Other results */
   .toggle-btn { background: none; border: 1px solid var(--border); color: var(--muted); font: inherit; font-size: 13px; border-radius: 8px; padding: 6px 14px; cursor: pointer; margin-bottom: 12px; }
   .toggle-btn:hover { border-color: var(--accent); color: var(--accent); }
-  .others { display: none; }
-  .others.open { display: block; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; margin-bottom: 8px; }
   .rank { display: inline-block; background: #2a3450; color: var(--accent); font-weight: 700; padding: 2px 9px; border-radius: 999px; margin-right: 8px; font-size: 13px; }
   .card-title { font-weight: 600; }
@@ -960,6 +958,12 @@ form.addEventListener("submit", async (e) => {
         console.warn("Visualization unavailable:", vizError);
         vizWrap.style.display = "none";
       }
+    } else if ((data.results || []).length > 0) {
+      // Say why the charts are missing rather than leaving a gap; this is the
+      // message docs/SETUP.md tells people to look for.
+      vizWrap.style.display = "block";
+      document.getElementById("plot-3d").innerHTML =
+        `<div class="plot-unavailable">3D visualization unavailable — download plotly.min.js into static/ to enable it.</div>`;
     }
 
     // Only a query that actually returned counts as a turn — a failed request
@@ -1353,10 +1357,10 @@ function demotionCallout(results) {
     };
   });
 
-  const canCompare = before.every(x => Number.isFinite(x.s)) &&
-    new Set(before.map(x => x.s)).size === before.length;
-
-  if (canCompare) before.sort((a, b) => b.s - a.s);
+  // Ties used to make the estimate "unavailable", and equal scores are common
+  // (keyword scoring often gives several results the same one). Counting a tied
+  // result as still ahead never overstates what the penalty did.
+  const canCompare = before.every(x => Number.isFinite(x.s));
 
   const lines = sponsored.map(r => {
     const reason = typeof r.sponsored_reason === "string"
@@ -1364,7 +1368,10 @@ function demotionCallout(results) {
       ? r.sponsored_reason : "Sponsorship reason unavailable.";
 
     const actual = results.indexOf(r) + 1;
-    const would = canCompare ? before.findIndex(x => x.r === r) + 1 : null;
+    const own = before.find(x => x.r === r).s;
+    const would = canCompare
+      ? 1 + before.filter(x => x.r !== r && x.s >= own).length
+      : null;
 
     const impact = would === null ? "Ranking impact unavailable."
       : `Estimated rank without penalty: #${would}; returned rank: #${actual}.`;
@@ -1588,13 +1595,6 @@ document.addEventListener("click", (e) => {
     document.getElementById("history-dropdown").classList.remove("open");
   }
 });
-
-function toggleOthers(btn) {
-  const el = document.getElementById("others");
-  const open = el.classList.toggle("open");
-  const count = el.querySelectorAll(".card").length;
-  btn.textContent = open ? `Hide other responses (${count})` : `Show other responses (${count})`;
-}
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c =>
