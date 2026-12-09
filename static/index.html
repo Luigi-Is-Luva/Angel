@@ -1002,7 +1002,7 @@ function render(data) {
       ${best.sponsored ? `<span class="chip sponsored" title="${esc(best.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">No sponsorship detected</span>`}
       ${(best.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(best.consensus_count))} agreed</span>` : ""}
     </div>
-    <div class="snippet" style="margin-top:8px"><em>${esc(best.rationale || "")}</em></div>
+    <div class="snippet" style="margin-top:8px"><em>${esc(typeof best.rationale === "string" && best.rationale.trim() ? best.rationale : "Explanation unavailable.")}</em></div>
   </div>`;
 
   if (results.length > 1) {
@@ -1024,7 +1024,8 @@ function render(data) {
           ${r.sponsored ? `<span class="chip sponsored" title="${esc(r.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">No sponsorship detected</span>`}
           ${(r.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(r.consensus_count))} agreed</span>` : ""}
         </div>
-        <div class="snippet"><em>${esc(r.rationale || "")}</em></div>
+        <div class="snippet"><em>${esc(typeof r.rationale === "string" && r.rationale.trim() ? r.rationale : "Explanation unavailable.")}</em></div>
+
       </div>`;
     });
     html += `</div>`;
@@ -1104,9 +1105,15 @@ function axisTitle(label, key, dead) {
 // score_breakdown rather than being recomputed here, so what is shown is what
 // actually ranked the result — including the sponsored penalty, which is the
 // project's thesis and was previously invisible on the winning card.
+  
+
 function scoreBreakdown(r) {
   const b = r.score_breakdown;
   if (!b) return "";
+
+  const fmt = (v, digits) =>
+    Number.isFinite(v) ? v.toFixed(digits) : "No data";
+
   const row = (term, calc, val, cls = "") =>
     `<div class="breakdown-row ${cls}">
        <span class="breakdown-term">${esc(term)}</span>
@@ -1115,51 +1122,65 @@ function scoreBreakdown(r) {
      </div>`;
 
   let html = `<div class="breakdown">`;
-  html += row("similarity", `0.50 × ${b.similarity.toFixed(2)}`, b.similarity_weighted.toFixed(3));
-  html += row("axes (P1/P2/P3)", `0.35 × ${b.axis.toFixed(2)}`, b.axis_weighted.toFixed(3));
-  html += row("provider consensus", `0.15 × ${b.consensus.toFixed(2)}`, b.consensus_weighted.toFixed(3));
-  if (b.sponsored_penalty > 0) {
+  html += row("similarity", `0.50 × ${fmt(b.similarity, 2)}`, fmt(b.similarity_weighted, 3));
+  html += row("axes (P1/P2/P3)", `0.35 × ${fmt(b.axis, 2)}`, fmt(b.axis_weighted, 3));
+  html += row("provider consensus", `0.15 × ${fmt(b.consensus, 2)}`, fmt(b.consensus_weighted, 3));
+
+  if (Number.isFinite(b.sponsored_penalty) && b.sponsored_penalty > 0) {
     html += row("sponsored penalty", "flat", `−${b.sponsored_penalty.toFixed(2)}`, "penalty");
   }
-  html += row("score", "", Number(r.score).toFixed(3), "breakdown-total");
+
+  html += row("score", "", fmt(r.score, 3), "breakdown-total");
   return html + `</div>`;
 }
+
 
 // The sponsored penalty, shown as what it did rather than as a label. Without
 // this the mechanism is invisible unless someone expands the demoted card and
 // reads the rationale sentence.
+
 function demotionCallout(results) {
-  const sponsored = results.filter(r => r.sponsored && r.score_breakdown);
+  const sponsored = results.filter(r => r.sponsored === true);
   if (!sponsored.length) return "";
 
-  // Where each result would have landed with the penalty added back. Ranking is
-  // by final score, so removing the penalty re-sorts the whole list.
-  const unpenalised = results
-    .map(r => ({ r, s: r.score + ((r.score_breakdown || {}).sponsored_penalty || 0) }))
-    .sort((a, b) => b.s - a.s);
+  const before = results.map(r => {
+    const penalty = r.score_breakdown?.sponsored_penalty;
+    const known = Number.isFinite(penalty) && penalty >= 0;
+    return {
+      r,
+      s: Number.isFinite(r.score) && known
+        ? r.score + penalty
+        : Number.isFinite(r.score) && r.sponsored === false && penalty == null
+          ? r.score : null
+    };
+  });
 
-  const lines = sponsored.map(sp => {
-    const actual = results.indexOf(sp) + 1;
-    const would = unpenalised.findIndex(x => x.r === sp) + 1;
-    // Why it was flagged, so a demotion is never a bare assertion.
-    const why = sp.sponsored_reason ? ` <span style="opacity:0.8">(${esc(sp.sponsored_reason)})</span>` : "";
-    if (would >= actual) {
-      // Penalised but already outranked on merit — say so rather than claim a
-      // demotion that did not happen.
-      return `<div>${esc(sp.title)}${why} — penalised, and did not place higher regardless.</div>`;
-    }
-    return `<div><strong>${esc(sp.title)}</strong>${why} would have ranked
-      <span class="demotion-move">#${would}</span> — penalised to
-      <span class="demotion-move">#${actual}</span>.</div>`;
+  const canCompare = before.every(x => Number.isFinite(x.s)) &&
+    new Set(before.map(x => x.s)).size === before.length;
+
+  if (canCompare) before.sort((a, b) => b.s - a.s);
+
+  const lines = sponsored.map(r => {
+    const reason = typeof r.sponsored_reason === "string"
+      && r.sponsored_reason.trim()
+      ? r.sponsored_reason : "Sponsorship reason unavailable.";
+
+    const actual = results.indexOf(r) + 1;
+    const would = canCompare ? before.findIndex(x => x.r === r) + 1 : null;
+
+    const impact = would === null ? "Ranking impact unavailable."
+      : `Estimated rank without penalty: #${would}; returned rank: #${actual}.`;
+
+    return `<div style="margin-top:8px">
+      <strong>${esc(r.title || "Recommendation")}</strong><br>
+      ${esc(reason)}<br>${esc(impact)}
+    </div>`;
   }).join("");
 
-  return `<div class="demotion">
-    <div class="demotion-head"><span>⚠</span><span>Sponsored content demoted</span></div>
-    <div class="demotion-body">${lines}
-      <div style="margin-top:6px;opacity:0.85">A flat −0.20 is subtracted from any
-      result flagged as sponsored, regardless of how well it matches.</div>
-    </div>
-  </div>`;
+  return `<details class="demotion" style="background:var(--card);border-color:var(--border)">
+    <summary style="cursor:pointer;font-weight:600">View sponsorship impact</summary>
+    <div class="demotion-body">${lines}</div>
+  </details>`;
 }
 
 
