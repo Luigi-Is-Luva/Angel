@@ -102,13 +102,51 @@
   .best-snippet { color: var(--muted); font-size: 14px; margin-bottom: 10px; }
   .consensus-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
   .consensus-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
-  .axis-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
-  .axis-chip { font-size: 12px; background: #202840; border-radius: 8px; padding: 4px 10px; }
-  .axis-chip span { color: var(--accent); font-weight: 600; }
-  /* An axis the provider never reported: muted and italic so "no data" reads as
-     an absence rather than as another measured value sitting alongside real ones. */
-  .axis-chip-missing { opacity: 0.55; }
-  .axis-chip-missing span { color: var(--muted); font-weight: 500; font-style: italic; }
+  
+  
+  .axis-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .axis-chip {
+    background: #141a29;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .axis-label {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .axis-number {
+    color: var(--accent);
+    font-size: 22px;
+    font-weight: 700;
+    margin: 4px 0 8px;
+  }
+  .axis-track {
+    background: #2a3450;
+    height: 5px;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .axis-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 999px;
+  }
+  .axis-chip-missing .axis-number {
+    color: var(--muted);
+    font-size: 16px;
+    font-weight: 500;
+  }
+  .axis-chip-missing .axis-track {
+    background: transparent;
+    border: 1px dashed var(--muted);
+  }
+
 
   /* Score bar */
   .score-bar-wrap { margin: 10px 0 6px; }
@@ -1124,14 +1162,28 @@ function demotionCallout(results) {
   </div>`;
 }
 
+
 function axisChips(r) {
-  const scores = r.axis_scores || {};
-  return AXIS_KEYS.filter(k => k in scores).map(k => {
-    const missing = !axisWasScored(r, k);
-    return `<div class="axis-chip${missing ? " axis-chip-missing" : ""}">` +
-           `${esc(k.replace("_", " "))}: <span>${esc(axisLabel(r, k))}</span></div>`;
+  const names = {
+    P1_price: "P1 · Price",
+    P2_distance: "P2 · Distance",
+    P3_rating: "P3 · Rating"
+  };
+  return AXIS_KEYS.map(k => {
+    const value = (r.axis_scores || {})[k];
+    const missing = !axisWasScored(r, k) || !Number.isFinite(value);
+    const label = missing ? "No data" : axisLabel(r, k);
+    const pct = missing ? 0 : Math.max(0, Math.min(100, value * 100));
+    return `<div class="axis-chip${missing ? " axis-chip-missing" : ""}">
+      <div class="axis-label">${esc(names[k])} score</div>
+      <div class="axis-number">${esc(label)}</div>
+      <div class="axis-track" aria-hidden="true">
+        ${missing ? "" : `<div class="axis-fill" style="width:${pct}%"></div>`}
+      </div>
+    </div>`;
   }).join("");
 }
+
 
 function render3D(results) {
   const xs = results.map(r => axisValue(r, "P1_price"));
