@@ -148,6 +148,51 @@
   }
 
 
+  /* Featured recommendation layout */
+  .recommendation-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .recommendation-heading {
+    flex: 1 1 220px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .best-card .best-title {
+    font-size: 24px;
+    line-height: 1.3;
+  }
+  .overall-score {
+    text-align: right;
+    flex-shrink: 0;
+  }
+  .overall-score-value {
+    color: var(--accent);
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .overall-score-label {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .scoring-details {
+    border-top: 1px solid var(--border);
+    margin-top: 14px;
+    padding-top: 12px;
+  }
+  .scoring-details summary {
+    color: var(--accent);
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+
   /* Score bar */
   .score-bar-wrap { margin: 10px 0 6px; }
   .score-bar-label { font-size: 11px; color: var(--muted); margin-bottom: 3px; display: flex; justify-content: space-between; }
@@ -172,6 +217,46 @@
   a:hover { text-decoration: underline; }
   .error { color: var(--warn); }
 
+
+  /* Expandable alternative recommendations */
+  .alternative-heading {
+    font-size: 17px;
+    margin: 20px 0 12px;
+  }
+  .alternative-card > summary {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    list-style: none;
+  }
+  .alternative-card > summary::-webkit-details-marker {
+    display: none;
+  }
+  .alternative-card > summary::after {
+    content: "▾";
+    color: var(--accent);
+  }
+  .alternative-card[open] > summary::after {
+    transform: rotate(180deg);
+  }
+  .alternative-card .card-title {
+    overflow-wrap: anywhere;
+  }
+  .alternative-card .overall-score-value {
+    font-size: 20px;
+  }
+  .alternative-body {
+    border-top: 1px solid var(--border);
+    margin-top: 14px;
+    padding-top: 12px;
+  }
+  .alternative-card > summary:hover .card-title {
+    color: var(--accent);
+  }
+
+  
   /* History dropdown */
   .history-wrap { position: relative; margin-bottom: 8px; }
   .history-dropdown { display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; background: var(--card); border: 1px solid var(--border); border-radius: 10px; z-index: 100; overflow: hidden; box-shadow: 0 8px 24px #00000055; }
@@ -983,56 +1068,94 @@ function render(data) {
   // between claiming the thesis and showing it.
   html += demotionCallout(results);
 
+  
   const best = results[0];
   const axisHtml = axisChips(best);
+  const bestScore = Number.isFinite(best.score) ? best.score.toFixed(3) : "No data";
+  const bestReason = typeof best.sponsored_reason === "string" && best.sponsored_reason.trim()
+    ? best.sponsored_reason : "Sponsorship reason unavailable.";
+  const bestProvider = typeof best.provider === "string" && best.provider.trim()
+    ? best.provider : "Provider unavailable";
 
   html += `<div class="best-card">
-    <div class="best-label">Angel Filter's best answer</div>
-    <div class="best-title">${esc(best.title)}</div>
+    <div class="best-label">Top recommendation</div>
+    <div class="recommendation-header">
+      <div class="recommendation-heading">
+        <div class="best-title">${esc(best.title || "Recommendation")}</div>
+        <div class="row">
+          <span class="chip">${esc(bestProvider)}</span>
+          ${best.sponsored === true
+            ? `<span class="chip sponsored" title="${esc(bestReason)}">Flagged as sponsored</span>`
+            : best.sponsored === false
+              ? `<span class="chip good">No sponsorship detected</span>`
+              : `<span class="chip">Sponsorship status unavailable</span>`}
+          ${(best.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(best.consensus_count))} agreed</span>` : ""}
+        </div>
+      </div>
+      <div class="overall-score">
+        <div class="overall-score-value">${bestScore}</div>
+        <div class="overall-score-label">Overall score</div>
+      </div>
+    </div>
     <div class="best-snippet">${esc(best.snippet || "")}</div>
     ${safeLink(best, "best-snippet")}
     ${(best.consensus_count || 0) > 1
       ? `<div class="consensus-bar"><div class="consensus-dot"></div>${esc(String(best.consensus_count))} providers agreed on this answer</div>`
       : ""}
     <div class="axis-row">${axisHtml}</div>
-    ${scoreBreakdown(best)}
-    ${scoreBar(best.score, "#dc2626")}
-    <div class="row">
-      <span class="chip">score ${esc(String(best.score))}</span>
-      <span class="chip" style="background:${PROVIDER_COLORS[best.provider] || "#202840"}22;color:${PROVIDER_COLORS[best.provider] || "var(--muted)"}">
-        ${esc(best.provider)}
-      </span>
-      ${best.sponsored ? `<span class="chip sponsored" title="${esc(best.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">No sponsorship detected</span>`}
-      ${(best.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(best.consensus_count))} agreed</span>` : ""}
-    </div>
-    <div class="snippet" style="margin-top:8px"><em>${esc(typeof best.rationale === "string" && best.rationale.trim() ? best.rationale : "Explanation unavailable.")}</em></div>
+    <details class="scoring-details">
+      <summary>View scoring details</summary>
+      ${scoreBreakdown(best) || `<div class="snippet">Score breakdown unavailable.</div>`}
+      ${Number.isFinite(best.score) ? scoreBar(best.score, "#dc2626") : ""}
+      <div class="snippet"><em>${esc(typeof best.rationale === "string" && best.rationale.trim() ? best.rationale : "Explanation unavailable.")}</em></div>
+    </details>
   </div>`;
 
+  
   if (results.length > 1) {
-    html += `<button class="toggle-btn" onclick="toggleOthers(this)">Show other responses (${results.length - 1})</button>
-    <div class="others" id="others">`;
+    html += `<h3 class="alternative-heading">Other recommendations (${results.length - 1})</h3>`;
     results.slice(1).forEach((r, i) => {
-      const pColor = PROVIDER_COLORS[r.provider] || "#6aa9ff";
-      html += `<div class="card">
-        <span class="rank">#${i + 2}</span>
-        <span class="card-title">${esc(r.title)}</span>
-        ${r.sponsored ? `<span class="chip sponsored" style="font-size:11px;margin-left:6px" title="${esc(r.sponsored_reason || "flagged as sponsored")}">sponsored</span>` : ""}
-        <div class="snippet">${esc(r.snippet || "")}</div>
-        ${safeLink(r, "snippet")}
-        <div class="axis-row">${axisChips(r)}</div>
-        ${scoreBar(r.score, r.sponsored ? "#b45309" : pColor)}
-        <div class="row">
-          <span class="chip">score ${esc(String(r.score))}</span>
-          <span class="chip" style="background:${pColor}22;color:${pColor}">${esc(r.provider)}</span>
-          ${r.sponsored ? `<span class="chip sponsored" title="${esc(r.sponsored_reason || "flagged as sponsored")}">sponsored · penalized</span>` : `<span class="chip good">No sponsorship detected</span>`}
-          ${(r.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(r.consensus_count))} agreed</span>` : ""}
-        </div>
-        <div class="snippet"><em>${esc(typeof r.rationale === "string" && r.rationale.trim() ? r.rationale : "Explanation unavailable.")}</em></div>
+      const provider = typeof r.provider === "string" && r.provider.trim()
+        ? r.provider : "Provider unavailable";
+      const score = Number.isFinite(r.score) ? r.score.toFixed(3) : "No data";
+      const reason = typeof r.sponsored_reason === "string" && r.sponsored_reason.trim()
+        ? r.sponsored_reason : "Sponsorship reason unavailable.";
+      const pColor = Object.hasOwn(PROVIDER_COLORS, provider)
+        ? PROVIDER_COLORS[provider] : "#6aa9ff";
 
-      </div>`;
+      html += `<details class="card alternative-card">
+        <summary>
+          <span class="rank">#${i + 2}</span>
+          <span class="recommendation-heading">
+            <span class="card-title">${esc(r.title || "Recommendation")}</span>
+            <span class="row">
+              <span class="chip">${esc(provider)}</span>
+              ${r.sponsored === true
+                ? `<span class="chip sponsored">Flagged as sponsored</span>`
+                : r.sponsored === false
+                  ? `<span class="chip good">No sponsorship detected</span>`
+                  : `<span class="chip">Sponsorship status unavailable</span>`}
+              ${(r.consensus_count || 0) > 1 ? `<span class="chip agreed">${esc(String(r.consensus_count))} agreed</span>` : ""}
+            </span>
+          </span>
+          <span class="overall-score">
+            <span class="overall-score-value">${score}</span><br>
+            <span class="overall-score-label">Overall score</span>
+          </span>
+        </summary>
+        <div class="alternative-body">
+          <div class="snippet">${esc(r.snippet || "")}</div>
+          ${safeLink(r, "snippet")}
+          <div class="axis-row">${axisChips(r)}</div>
+          ${scoreBreakdown(r) || `<div class="snippet">Score breakdown unavailable.</div>`}
+          ${Number.isFinite(r.score) ? scoreBar(r.score, r.sponsored === true ? "#b45309" : pColor) : ""}
+          ${r.sponsored === true ? `<div class="snippet">${esc(reason)}</div>` : ""}
+          <div class="snippet"><em>${esc(typeof r.rationale === "string" && r.rationale.trim() ? r.rationale : "Explanation unavailable.")}</em></div>
+        </div>
+      </details>`;
     });
-    html += `</div>`;
   }
+
 
   out.innerHTML = html;
 }
@@ -1287,7 +1410,12 @@ function render3D(results) {
       axisLabel(r, "P1_price"),
       axisLabel(r, "P2_distance"),
       axisLabel(r, "P3_rating"),
-      r.sponsored ? "⚠ sponsored — penalty applied" : "No sponsorship detected",
+      
+      r.sponsored === true
+        ? "Flagged as sponsored"
+        : r.sponsored === false
+          ? "No sponsorship detected"
+          : "Sponsorship status unavailable",
     ]),
     hovertemplate:
       "<b>%{customdata[0]}</b><br>Provider: %{customdata[1]}<br>Score: %{customdata[2]}<br>" +
