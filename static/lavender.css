@@ -1,0 +1,202 @@
+/* Lavender Mist theme */
+
+:root {
+    --bg: #F5F1FA;
+    --card: #FFFFFF;
+    --ink: #202238;
+    --muted: #626477;
+    --accent: #594694;
+    --warn: #9A541E;
+    --good: #30734A;
+    --border: #DDD4EC;
+    --best-border: #B9A8DC;
+}
+
+/* Preserve original mascot colors */
+.angel-mascot {
+    --bg: #0f1420;
+    --card: #1a2032;
+    --ink: #e8ecf5;
+    --muted: #93a0b8;
+    --accent: #6aa9ff;
+    --warn: #ffb36a;
+    --good: #7dd87a;
+    --border: #2a3450;
+    --best-border: #6aa9ff44;
+    color: var(--ink);
+}
+
+/* Search button */
+button.primary {
+    color: #FFFFFF;
+}
+
+/* Search controls */
+.demo-btn,
+.priority-btn,
+.convo-btn,
+.loc-btn {
+    background: #FFFFFF;
+}
+
+.demo-btn:hover,
+.priority-btn:hover,
+.convo-btn:hover,
+.loc-btn:hover {
+    background: #EEE8F7;
+}
+
+/* Selected controls */
+.priority-btn.active,
+.convo-btn.active,
+.loc-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #FFFFFF;
+}
+
+/* Search mode and refinement */
+.convo-bar,
+.refine-banner {
+    background: #EEE8F7;
+    border-color: var(--border);
+}
+
+/* Score cards */
+.axis-chip,
+.breakdown {
+    background: #F8F6FC;
+}
+
+.axis-track,
+.score-bar-track {
+    background: #E4DDEF;
+}
+
+/* Recommendation labels */
+.rank,
+.intent-badge {
+    background: #EAE3F5;
+    color: var(--accent);
+}
+
+.chip,
+.empty-body code {
+    background: #F0ECF6;
+}
+
+/* Sponsorship and warning states */
+.chip.sponsored,
+.demotion,
+.penalty-banner,
+.limits-banner {
+    background: #FFF3E4;
+    border-color: #E5C49E;
+    color: var(--warn);
+}
+
+.demotion-body,
+.demotion-move {
+    color: #80501F;
+}
+
+.chip.good,
+.cache-badge {
+    background: #E8F3EB;
+    color: var(--good);
+}
+
+.chip.agreed {
+    background: #E8EFF8;
+    color: #365B85;
+}
+
+.chip.over-limit {
+    background: #FCE8EC;
+    color: #A13F53;
+}
+
+/* Recent search history */
+.history-dropdown {
+    box-shadow: 0 8px 24px #20223815;
+}
+
+.history-item:hover {
+    background: #F0ECF6;
+}
+
+/* Loading indicator */
+.spinner {
+    border-color: var(--border);
+    border-top-color: var(--accent);
+}
+.hero-copy h1 {
+    font-size: 52px;
+    font-weight: 700;
+    letter-spacing: -1.5px;
+    border-bottom: 1px solid #D5CEDF;
+    padding-bottom: 14px;
+    margin-bottom: 14px;
+}
+
+@media (max-width: 600px) {
+    .hero-copy h1 {
+        font-size: 32px;
+    }
+}
+/* Preserve original dark visualization theme */
+#plot-3d,
+#plot-radar {
+    --bg: #0f1420;
+    --card: #1a2032;
+    --ink: #e8ecf5;
+    --muted: #93a0b8;
+    --accent: #6aa9ff;
+    --border: #2a3450;
+
+    background: #1a2032;
+    border-color: #2a3450;
+    color: #e8ecf5;
+}
+/* Angel Filter photographic footer */
+.angel-footer {
+    max-width: 1100px;
+    margin: 16px auto 0;
+    padding: 0 24px 28px;
+    text-align: center;
+}
+
+.angel-footer img {
+    display: block;
+    width: 100%;
+    height: 360px;
+    object-fit: cover;
+    object-position: center;
+    border-radius: 12px;
+}
+
+.footer-tagline {
+    font-family: Georgia, serif;
+    font-size: 30px;
+    font-weight: 400;
+    color: #202238;
+    margin: 20px 0 6px;
+}
+
+.footer-brand {
+    font-size: 11px;
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    color: #626477;
+    margin: 0;
+}
+
+@media (max-width: 600px) {
+    .angel-footer img {
+        height: 160px;
+    }
+
+    .footer-tagline {
+        font-size: 24px;
+    }
+}
